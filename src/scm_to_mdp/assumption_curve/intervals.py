@@ -130,63 +130,96 @@ def cell_table(
 
 
 class FactorModel:
-    """The interval of every factor at one bound k (k None: no assumption), possibly coarsened."""
+    """The interval of every kept factor, possibly coarsened. For factor i, groups[i] is a list of groups of
+    tables: within a group the hull (the parents are inside ONE of the group's sets), across groups the
+    intersection (every group holds on the event under the assumption of the vector)."""
 
-    def __init__(self, hulls: list[list[CellTable]], singles: list[list[CellTable]], kept_state: tuple):
-        self.hulls, self.singles, self.kept_state = hulls, singles, tuple(kept_state)
+    def __init__(self, groups: list[list[list[CellTable]]], kept_state: tuple):
+        self.groups, self.kept_state = groups, tuple(kept_state)
 
     @classmethod
     def build(cls, data, structures, k, level, cache, most_sets: int = 64, dense_cells: int | None = None):
-        D = len(data.cards)
-        dense_cells = dense_cells if dense_cells is not None else 4 * len(data.inputs) + 4096
-        hulls, singles = [], []
-        everything = tuple(range(D))
-        for i, s in enumerate(structures):
-            full = cell_table(data, i, everything, level, cache, dense_cells)
-            if k is None:
-                hulls.append([])
-                singles.append([full])
-                continue
-            sets = kept_sets(s.blocks[k], k, most_sets)
-            union = sorted({z for P, A in s.blocks[k] for z in (*P, *(A if k > len(P) else ()))})
-            hulls.append(
-                [] if sets is None else [cell_table(data, i, P, level, cache, dense_cells) for P in sets]
-            )
-            singles.append([cell_table(data, i, union, level, cache, dense_cells), full])
-        return cls(hulls, singles, tuple(range(data.n_state)))
+        """The same bound k for every variable (k None: no assumption), without nesting."""
+        bank = FactorBank(data, structures, level, cache, most_sets, dense_cells)
+        return bank.model([k] * data.n_state, nested=False)
 
     def coarsen(self, kept_state) -> "FactorModel":
         """Drop the state variables not in kept_state: hull over their values; their own factors go."""
         kept = tuple(sorted(kept_state))
         dropped = [z for z in self.kept_state if z not in kept]
-        hulls = [[t.reduce(dropped) for t in self.hulls[i]] for i in kept]
-        singles = [[t.reduce(dropped) for t in self.singles[i]] for i in kept]
-        return FactorModel(hulls, singles, kept)
+        position = {z: j for j, z in enumerate(self.kept_state)}
+        groups = [[[t.reduce(dropped) for t in g] for g in self.groups[position[i]]] for i in kept]
+        return FactorModel(groups, kept)
 
     @property
     def nbytes(self) -> int:
-        return sum(t.nbytes for group in (*self.hulls, *self.singles) for t in group)
+        return sum(t.nbytes for factor in self.groups for g in factor for t in g)
 
-    def at(self, values: np.ndarray) -> tuple[list, int]:
-        """For rows given by their input values [m, D]: per kept factor (lo, hi) [m, values], and the number
-        of
-        rows where the combined interval is empty (possible only off the event; then the hull is used)."""
-        out, empty = [], 0
-        for group, single in zip(self.hulls, self.singles, strict=True):
-            looked = [t.lookup(values) for t in group]
-            if looked:
-                lo = np.min([a for a, _ in looked], axis=0)
-                hi = np.max([b for _, b in looked], axis=0)
-            else:
-                lo, hi = None, None
-            for t in single:
-                a, b = t.lookup(values)
+    def at(self, values: np.ndarray) -> tuple[list, list]:
+        """For rows given by their input values [m, D]: per kept factor (lo, hi) [m, values], and per kept
+        factor
+        the number of rows where the intersection is empty. On the event that is impossible when the vector's
+        assumption holds, so an empty row refutes it; the row gets the whole simplex meanwhile."""
+        out, empty = [], []
+        for factor in self.groups:
+            lo = hi = None
+            for g in factor:
+                looked = [t.lookup(values) for t in g]
+                a = np.min([x for x, _ in looked], axis=0)
+                b = np.max([y for _, y in looked], axis=0)
                 lo = a if lo is None else np.maximum(lo, a)
                 hi = b if hi is None else np.minimum(hi, b)
             bad = (lo > hi + 1e-12).any(1) | (lo.sum(1) > 1 + 1e-9) | (hi.sum(1) < 1 - 1e-9)
             if bad.any():
                 lo, hi = np.array(lo), np.array(hi)  # writable copies
-                empty += int(bad.sum())
-                lo[bad], hi[bad] = 0.0, 1.0  # nothing valid is known there: the whole simplex
+                lo[bad], hi[bad] = 0.0, 1.0
+            empty.append(int(bad.sum()))
             out.append((lo, hi))
         return out, empty
+
+
+class FactorBank:
+    """The tables of every variable at every bound, built once and shared by every vector of bounds.
+    I_i(k) = hull over the kept sets of size k ∩ the cell of their union ∩ the cell of all inputs; with no
+    assumption, the cell of all inputs. Nested: J_i(k) = ∩ over k' >= k (and no assumption) of I_i(k'): each
+    holds on the event when |Pa_i| <= k, so J_i(k) does, and J_i(k) ⊆ J_i(k + 1)."""
+
+    def __init__(self, data, structures, level, cache, most_sets: int = 64, dense_cells: int | None = None):
+        self.data, self.structures, self.level, self.cache = data, structures, level, cache
+        self.most_sets = most_sets
+        self.dense_cells = dense_cells if dense_cells is not None else 4 * len(data.inputs) + 4096
+        self.max_bound = max(s.blocks and max(s.blocks) or 0 for s in structures)
+        self._groups, self._full = {}, {}
+
+    def _table(self, i, Q) -> CellTable:
+        return cell_table(self.data, i, Q, self.level, self.cache, self.dense_cells)
+
+    def full(self, i) -> CellTable:
+        if i not in self._full:
+            self._full[i] = self._table(i, tuple(range(len(self.data.cards))))
+        return self._full[i]
+
+    def groups(self, i, k) -> list[list[CellTable]]:
+        """The groups of I_i(k) without the all-inputs cell (added once by `model`)."""
+        if k is None:
+            return []
+        if (i, k) not in self._groups:
+            s = self.structures[i]
+            if not s.blocks.get(k):
+                raise ValueError(f"no parent set of size {k} survives for variable {i}: the bound is refuted")
+            sets = kept_sets(s.blocks[k], k, self.most_sets)
+            union = sorted({z for P, A in s.blocks[k] for z in (*P, *(A if k > len(P) else ()))})
+            out = [[self._table(i, union)]]
+            if sets is not None:
+                out.insert(0, [self._table(i, P) for P in sets])
+            self._groups[(i, k)] = out
+        return self._groups[(i, k)]
+
+    def model(self, kappa, nested: bool = True) -> FactorModel:
+        """The factor intervals of the vector kappa (k_i or None per state variable)."""
+        out = []
+        for i, k in enumerate(kappa):
+            ks = [k] if not nested or k is None else list(range(k, self.max_bound + 1))
+            factor = [g for kk in ks for g in self.groups(i, kk)]
+            out.append(factor + [[self.full(i)]])
+        return FactorModel(out, tuple(range(self.data.n_state)))

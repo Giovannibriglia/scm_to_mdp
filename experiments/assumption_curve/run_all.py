@@ -9,14 +9,22 @@ from pathlib import Path
 
 OUT = Path("outputs/assumption_curve/runs.jsonl")
 WORKERS, TIMEOUT = 6, 1200
-RUNS = [(d, n, s, "none") for d in ("SysAdmin 5", "Coffee", "Chemistry") for n in (10_000, 100_000) for s in range(5)]
+RUNS = [
+    (d, n, s, "none")
+    for d in ("SysAdmin 5", "Coffee", "Chemistry")
+    for n in (10_000, 100_000)
+    for s in range(5)
+]
 RUNS += [("Chemistry", 100_000, s, "300000") for s in range(5)]  # planning budget of 300 kB beyond the data
 
 
 def done() -> set:
     if not OUT.exists():
         return set()
-    return {(r["domain"], r["transitions"], r["seed"], r["budget"]) for r in map(json.loads, OUT.read_text().splitlines())}
+    return {
+        (r["domain"], r["transitions"], r["seed"], r["budget"])
+        for r in map(json.loads, OUT.read_text().splitlines())
+    }
 
 
 def run(job):
@@ -25,7 +33,11 @@ def run(job):
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
         line = [x for x in out.stdout.splitlines() if x.startswith("{")]
-        rec = json.loads(line[-1]) if line else {"domain": d, "transitions": n, "seed": s, "budget": b, "error": out.stderr[-2000:]}
+        rec = (
+            json.loads(line[-1])
+            if line
+            else {"domain": d, "transitions": n, "seed": s, "budget": b, "error": out.stderr[-2000:]}
+        )
     except subprocess.TimeoutExpired:
         rec = {"domain": d, "transitions": n, "seed": s, "budget": b, "error": f"timeout {TIMEOUT}s"}
     with OUT.open("a") as f:

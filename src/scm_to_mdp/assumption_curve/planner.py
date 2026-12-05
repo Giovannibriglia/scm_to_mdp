@@ -117,12 +117,16 @@ def robust_vi(
     maximise: bool = False,
     max_iterations: int = 100_000,
     cache_intervals: bool = True,
+    start: np.ndarray | None = None,
 ) -> dict:
     """Robust value iteration. intervals_of(states) -> per action a list over factors of (lo, hi)
     [len(states),
     c_i]; reward_of(states) -> R [len(states), n_actions]; leaf_of(V) -> W [n_states]. Returns the lower
-    (with maximise=False) bound per state, the greedy policy, the iterations and the empty-interval count."""
-    V = np.zeros(n_states)
+    (with maximise=False) bound per state, the greedy policy, the iterations, the empty-interval count and
+    the last iterate V (a warm start for a neighbouring model). `start`: any initial V; the reported bound
+    stays valid whatever it is, since V_{t+1} = T_pi V_t and T_pi is a gamma-contraction (mathiesen_claude,
+    2026-12-05)."""
+    V = np.zeros(n_states) if start is None else np.array(start, float)
     states = np.arange(n_states)
     cached = {}
     bad = 0
@@ -154,4 +158,5 @@ def robust_vi(
         "policy": policy,
         "iterations": iteration,
         "empty": bad,
+        "V": V,
     }

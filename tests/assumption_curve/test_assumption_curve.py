@@ -277,3 +277,124 @@ def test_optimistic_reward_uses_block_maxima():
     _, low, r0_low, _ = _reduce_reward(r, [0], optimistic=False)
     _, high, r0_high, _ = _reduce_reward(r, [0], optimistic=True)
     assert (low <= high).all() and (r0_low <= r0_high).all() and (low != high).any()
+
+
+# ---- a bound per variable (2026-12-05) ---------------------------------------------------------------------
+def _curve(machines=3, n=5_000, seed=2):
+    env, truth, meta, data, reward, parents, cards = _sysadmin(machines, n, seed)
+    res = assumption_curve(data, reward, discount=0.9, max_bound=3, optimistic=False)
+    return env, truth, meta, data, reward, parents, cards, res
+
+
+def test_nested_intervals_shrink_as_the_bound_tightens():
+    from scm_to_mdp.assumption_curve.intervals import FactorBank
+
+    _, _, meta, data, _, _, cards = _sysadmin(3, 5_000, 0)
+    structures, level, cache = learn_structure(data, 3)
+    bank = FactorBank(data, structures, level, cache)
+    rows = np.zeros((len(meta.B) * len(meta.actions), len(data.cards)), np.int64)
+    rows[:, : len(cards)] = np.repeat(meta.B, len(meta.actions), axis=0)
+    rows[:, len(cards) :] = np.tile(meta.actions, (len(meta.B), 1))
+    L = [s.lower_bound for s in structures]
+    for i in range(len(cards)):
+        previous = None
+        for k in [*range(L[i], 4), None]:
+            kappa = [None] * len(cards)
+            kappa[i] = k
+            (lo, hi) = bank.model(kappa).at(rows)[0][i]
+            if previous is not None:  # J_i(k - 1) inside J_i(k): a weaker bound, a wider interval
+                assert (lo <= previous[0] + 1e-12).all() and (hi >= previous[1] - 1e-12).all()
+            previous = (lo, hi)
+
+
+def test_every_vector_is_sound_and_values_fall_along_a_chain():
+    env, truth, meta, data, reward, parents, cards, res = _curve()
+    P = env.P[:, truth.actions_of(meta)]
+    for p in res.points:
+        if not p.valid or not all(
+            k is None or k >= len(par) for k, par in zip(p.bounds, parents, strict=True)
+        ):
+            continue
+        ab = p.abstract_state(meta.B, cards)
+        true = value_iteration.policy_value(P, meta.reward, p.policy[ab], 0.9)
+        assert (p.lower[ab] <= true + 1e-6).all()
+    base = res.points[0].bounds
+    chain = [res.value_at((k,) + base[1:]) for k in range(base[0], 4)]
+    chain.append(res.value_at((None,) + base[1:]))
+    means = [p.mean_lower for p in chain if p.valid]
+    assert all(a >= b - 1e-3 for a, b in zip(means, means[1:], strict=False))  # up to the stopping tolerance
+
+
+def test_refuted_bounds_are_not_offered_and_brackets_name_their_policy():
+    *_, res = _curve()
+    below = tuple(max(0, f - 1) for f in res.floors)
+    point = res.value_at(below)
+    assert not point.valid and point.notes
+    guard = res.guaranteed_for(tuple(f for f in res.floors))
+    assert guard is not None and guard.valid
+    assert all(b is None or (a is not None and a <= b) for a, b in zip(res.floors, guard.bounds, strict=True))
+
+
+def test_warm_start_keeps_the_bound_valid():
+    rng = np.random.default_rng(5)
+    cards, A, gamma = [2, 2], 2, 0.9
+    S = 4
+    p1 = [rng.uniform(0.1, 0.9, (S, A)) for _ in cards]
+    R = rng.uniform(0, 1, (S, A))
+
+    def intervals_of(states):
+        return [
+            [
+                (
+                    np.stack([1 - p[states, a] - 0.05, p[states, a] - 0.05], 1).clip(0, 1),
+                    np.stack([1 - p[states, a] + 0.05, p[states, a] + 0.05], 1).clip(0, 1),
+                )
+                for p in p1
+            ]
+            for a in range(A)
+        ]
+
+    exact = pl.robust_vi(
+        S, A, cards, intervals_of, lambda s: R[s], lambda V: gamma * V, gamma, tolerance=1e-10
+    )
+    for start in (np.full(S, 100.0), np.full(S, -100.0)):
+        warm = pl.robust_vi(
+            S, A, cards, intervals_of, lambda s: R[s], lambda V: gamma * V, gamma, tolerance=1e-3, start=start
+        )
+        assert (warm["bound"] <= exact["bound"] + 1e-6).all()
+
+
+def test_a_floor_refuted_at_the_cap_becomes_no_assumption(monkeypatch):
+    """Referee 2026-12-05: a variable refuted (empty intervals) at every k must end with floor None, and the
+    rest of the curve must still be computed from the other variables."""
+    from scm_to_mdp.assumption_curve import curve as cv
+
+    real = cv._plan
+
+    def fake(model, *args, **kwargs):
+        low, high, empty = real(model, *args, **kwargs)
+        bounded = 0 in model.kept_state and len(model.groups[model.kept_state.index(0)]) > 1
+        if bounded:  # variable 0 is "refuted" whenever it has a bound (only the all-inputs cell otherwise)
+            empty = [7 if z == 0 else e for z, e in zip(model.kept_state, empty, strict=True)]
+        return low, high, empty
+
+    monkeypatch.setattr(cv, "_plan", fake)
+    _, _, _, data, reward, _, _ = _sysadmin(3, 3_000, 0)
+    res = assumption_curve(data, reward, discount=0.9, max_bound=3, optimistic=False)
+    assert res.floors[0] is None
+    offered = [p for p in res.points if p.valid]
+    assert offered and all(p.bounds[0] is None for p in offered)
+
+
+def test_tighter_vectors_are_not_worse_under_a_budget():
+    """Referee 2026-12-05: nested intervals make tighter vectors larger; under a budget they must not lose
+    more state variables than a weaker vector because of that."""
+    _, _, _, data, reward, _, _ = _sysadmin(3, 3_000, 1)
+    total = bud.discovery_bytes(len(data.inputs), len(data.cards), data.n_state) + 9_000
+    res = assumption_curve(
+        data, reward, discount=0.9, max_bound=3, memory_budget_bytes=total, optimistic=False
+    )
+    tight = res.points[0]
+    weaker = res.value_at(tuple(None for _ in tight.bounds))
+    if tight.valid and weaker.valid:
+        assert len(tight.kept_state) >= len(weaker.kept_state)
