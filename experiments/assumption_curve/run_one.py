@@ -19,6 +19,12 @@ from scm_to_mdp.discovery import dynotears
 from scm_to_mdp.envs.chemistry import Chemistry
 from scm_to_mdp.envs.coffee import Coffee
 from scm_to_mdp.envs.sysadmin import SysAdmin
+from scm_to_mdp.envs.aircraft import Aircraft
+from scm_to_mdp.envs.drone import Drone
+from scm_to_mdp.envs.frozen_lake import FrozenLake
+from scm_to_mdp.envs.sepsis import Sepsis
+from scm_to_mdp.envs.stock_trading import StockTrading
+from scm_to_mdp.envs.taxi import Taxi
 from scm_to_mdp.scm_learning import nbn_intervals
 from scm_to_mdp.selection import bic_best
 from scm_to_mdp.solving import value_iteration
@@ -28,17 +34,22 @@ DOMAINS = {
     "SysAdmin 5": lambda: SysAdmin(5, 0),
     "Coffee": lambda: Coffee("coffee", 0),
     "Chemistry": lambda: Chemistry(seed=0),
+    "Taxi": lambda: Taxi("deterministic", 0),
+    "FrozenLake 4x4": lambda: FrozenLake("4x4", 1, 0),
+    "Sepsis medium": lambda: Sepsis("medium", 0),
+    "Drone 4": lambda: Drone(4, 1, 0),
+    "Stock Trading 2x2": lambda: StockTrading(2, 2, 0),
+    "Aircraft 3x3": lambda: Aircraft(3, 3, 0),
 }
-MAX_BOUND = {"SysAdmin 5": 5, "Coffee": 5, "Chemistry": 5}
 
 
-def setup(domain: str, n: int, seed: int):
+def setup(domain: str, n: int, seed: int, logger: str = "random"):
     env = DOMAINS[domain]()
     truth = env.ground_truth()
     env.rng = np.random.default_rng(10_000)
     meta = truth.learner_spec.read(env.sample(200, 20, "random"))  # names, states, actions, reward only
     env.rng = np.random.default_rng(seed)
-    d = truth.learner_spec.read(env.sample(n // 20, 20, "random"))
+    d = truth.learner_spec.read(env.sample(n // 20, 20, logger))
     cards_in = tuple(d.cards[x] for x in d.inputs)
     data = Transitions(
         d.df[d.inputs].to_numpy(), cards_in, d.df[d.next_vars].to_numpy(), len(d.state_vars), tuple(d.inputs)
@@ -167,8 +178,8 @@ def baselines(d, data, reward, cards, rows, true_factors, P, meta, parents):
     return out
 
 
-def main(domain: str, n: int, seed: int, budget: str):
-    env, truth, meta, d, data, reward, cards, rows, true_factors, P, parents = setup(domain, n, seed)
+def main(domain: str, n: int, seed: int, budget: str, logger: str = "random"):
+    env, truth, meta, d, data, reward, cards, rows, true_factors, P, parents = setup(domain, n, seed, logger)
     S = len(meta.B)
     total = (
         None
@@ -177,7 +188,7 @@ def main(domain: str, n: int, seed: int, budget: str):
     )
     t0 = time.perf_counter()
     res = assumption_curve(
-        data, reward, discount=GAMMA, delta=DELTA, max_bound=MAX_BOUND[domain], memory_budget_bytes=total
+        data, reward, discount=GAMMA, delta=DELTA, memory_budget_bytes=total
     )
     seconds = time.perf_counter() - t0
     record = {
@@ -185,6 +196,8 @@ def main(domain: str, n: int, seed: int, budget: str):
         "transitions": n,
         "seed": seed,
         "budget": budget,
+        "logger": logger,
+        "transitions logged": len(data.inputs),
         "seconds": seconds,
         "lower bounds": res.lower_bounds,
         "in-degrees": [len(p) for p in parents],
@@ -254,4 +267,5 @@ def main(domain: str, n: int, seed: int, budget: str):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], int(float(sys.argv[2])), int(sys.argv[3]), sys.argv[4] if len(sys.argv) > 4 else "none")
+    main(sys.argv[1], int(float(sys.argv[2])), int(sys.argv[3]), sys.argv[4] if len(sys.argv) > 4 else "none",
+         sys.argv[5] if len(sys.argv) > 5 else "random")

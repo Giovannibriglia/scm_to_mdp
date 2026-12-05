@@ -270,9 +270,151 @@ display(budget.groupby(["budget beyond the data", "k"]).agg({"state variables ke
 
 md("**Reading** BUDGET_PLACEHOLDER")
 
-md("## 7. Referee reports\n\nREFEREE_PLACEHOLDER")
+md("""
+## 7. New domains: Taxi, FrozenLake, Sepsis, Drone, Stock Trading, Aircraft
 
-md("## 8. Limits\n\nLIMITS_PLACEHOLDER")
+Same method, same defaults, no change to the code: six more domains (16 to 500 states; up to 5-valued variables; several action variables in Sepsis; terminal states in five of them; in-degrees from 1 to 5, and equal to the number of inputs in FrozenLake), 10,000 and 100,000 requested transitions (episodes end at terminal states, so fewer are logged), 5 seeds. Two more runs test loggers that depend on the state (SysAdmin "repair broken", Sepsis "diabetes aware"; 100,000 transitions, 5 seeds). 70 runs in `outputs/assumption_curve/runs_new_domains.jsonl` (`run_all.py "new domains"`).
+
+NEWDOM_SUMMARY_PLACEHOLDER
+""")
+
+code(r"""
+new_runs = [json.loads(line) for line in Path("outputs/assumption_curve/runs_new_domains.jsonl").read_text().splitlines()]
+new_errors = [r for r in new_runs if "error" in r]
+new_runs = [r for r in new_runs if "error" not in r]
+print(f"{len(new_runs)} runs, {len(new_errors)} errors")
+for r in new_errors:
+    print("  error:", r["domain"], r["transitions"], r["seed"], r.get("logger"), r["error"][-300:])
+uniform_runs = [r for r in new_runs if r.get("logger", "random") == "random"]
+new_domains = list(dict.fromkeys(r["domain"] for r in uniform_runs))
+rows = []
+for r in new_runs:
+    offered = [p for p in r["points"] if p["valid"]]
+    true_ok = [p for p in offered if p["assumption holds"]]
+    false_ok = [p for p in offered if not p["assumption holds"]]
+    rows.append({"domain": r["domain"], "logger": r.get("logger", "random"), "transitions": r["transitions"],
+                 "logged": r["transitions logged"], "in-degrees": "-".join(map(str, r["in-degrees"])),
+                 "lower bounds (seed 0)": "-".join("∞" if f is None else str(f) for f in r["floors"]) if r["seed"] == 0 else None,
+                 "lower bound ≤ in-degree": all(f is None or f <= t for f, t in zip(r["floors"], r["in-degrees"])),
+                 "lower bound = in-degree (share)": np.mean([f == t for f, t in zip(r["floors"], r["in-degrees"])]),
+                 "wrong labels": r["wrong labels"], "vectors offered": len(offered),
+                 "of which assumption true": len(true_ok),
+                 "sound when true": all(p["sound"] for p in true_ok),
+                 "truth inside when true": all(p.get("truth inside", True) for p in true_ok),
+                 "sound when false (share)": np.mean([p["sound"] for p in false_ok]) if false_ok else np.nan})
+check = pd.DataFrame(rows)
+agg = check.groupby(["domain", "logger", "transitions"]).agg({"logged": "mean", "in-degrees": "first", "lower bounds (seed 0)": "first",
+      "lower bound ≤ in-degree": "all", "lower bound = in-degree (share)": "mean", "wrong labels": "sum", "vectors offered": "mean",
+      "of which assumption true": "mean", "sound when true": "all", "truth inside when true": "all", "sound when false (share)": "mean"})
+display(agg.style.set_caption("correctness on the new domains (5 seeds; 'when true': vectors whose assumption holds for the true graph)").format(precision=2, na_rep="–"))
+""")
+
+code(r"""
+cmp_rows = []
+for r in uniform_runs:
+    pts = {p["role"]: p for p in r["points"] if p["valid"]}
+    uniform = [p for p in r["points"] if p["valid"] and len(set(map(str, p["bounds"]))) == 1 and p["bounds"][0] is not None]
+    first = min(uniform, key=lambda p: p["bounds"][0]) if uniform else None
+    tight = pts.get("tightest")
+    best_true = max((p for p in r["points"] if p["valid"] and p["assumption holds"]), key=lambda p: p["guaranteed"], default=None)
+    cmp_rows.append({"domain": r["domain"], "transitions": r["transitions"],
+                     "tightest vector": tight["guaranteed"] if tight else np.nan,
+                     "tightest: assumption true": tight["assumption holds"] if tight else np.nan,
+                     "best vector with a true assumption": best_true["guaranteed"] if best_true else np.nan,
+                     "one k for all (smallest offered)": first["guaranteed"] if first else np.nan,
+                     "no assumption": pts["no assumption"]["guaranteed"], "optimum": r["optimum"],
+                     **{f"{m}": v["guaranteed"] for m, v in r["baselines"].items()},
+                     **{f"{m}: sound": v["sound"] for m, v in r["baselines"].items()},
+                     "DYNOTEARS missed edges": r["baselines"]["CLeaR pipeline"]["missed"]})
+cmp_new = pd.DataFrame(cmp_rows)
+display(cmp_new.groupby(["domain", "transitions"]).mean(numeric_only=True)
+        .style.set_caption("guaranteed values on the new domains (mean over 5 seeds; baselines' 'sound': share of runs)").format(precision=2, na_rep="–"))
+""")
+
+code(r"""
+def curve_points(r):
+    out = []
+    for p in r["points"]:
+        if p["valid"]:
+            k = global_k(r, p)
+            if k is not None:
+                out.append({"k": str(k), "guaranteed": p["guaranteed"], "true value": p["true value"], "holds": p["assumption holds"]})
+    return out
+
+
+fig, axes = plt.subplots(2, 3, figsize=(13, 7))
+for ax, dom in zip(axes.ravel(), new_domains):
+    part = [r for r in uniform_runs if r["domain"] == dom]
+    for n, colour in colours.items():
+        pts = pd.DataFrame([q for r in part if r["transitions"] == n for q in curve_points(r)])
+        if pts.empty:
+            continue
+        order = sorted({k for k in pts.k if k != "none"}, key=int) + (["none"] if "none" in set(pts.k) else [])
+        g = pts.groupby("k")[["guaranteed", "true value"]].mean().loc[order]
+        holds = pts.groupby("k")["holds"].all().loc[order]
+        x = np.arange(len(order))
+        ax.plot(x, g["guaranteed"], color=colour, lw=1.5, label=f"{n:,}: guaranteed")
+        ax.scatter(x[holds.values], g["guaranteed"][holds.values], color=colour, s=18, zorder=3)
+        ax.scatter(x[~holds.values], g["guaranteed"][~holds.values], facecolor="white", edgecolor=colour, s=18, zorder=3)
+        ax.plot(x, g["true value"], color=colour, lw=1, ls="--", label=f"{n:,}: true value of the policy")
+        b = pd.DataFrame([r["baselines"]["CLeaR pipeline"] for r in part if r["transitions"] == n])
+        ax.axhline(b["guaranteed"].mean(), color=colour, lw=1.2, ls=(0, (1, 1.5)), label=f"{n:,}: CLeaR pipeline")
+        ax.set_xticks(x)
+        ax.set_xticklabels(["no\nassumption" if k == "none" else k for k in order], fontsize=7)
+    ax.axhline(part[0]["optimum"], color="0.4", lw=0.8, ls=":")
+    ax.set_title(f"{dom} (optimum {part[0]['optimum']:.2f}; in-degrees {'-'.join(map(str, part[0]['in-degrees']))})", fontsize=8)
+    ax.set_xlabel("global bound k (each variable: max(its lower bound, k))", fontsize=7)
+for ax in axes[:, 0]:
+    ax.set_ylabel("value (mean over states)")
+fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="lower center", ncol=3, frameon=False, fontsize=7, bbox_to_anchor=(0.5, -0.05))
+fig.text(0.5, -0.08, "filled dots: the assumption holds for the true graph in every seed; open dots: false in some seed (the data have not refuted it yet)", ha="center", fontsize=7, color="0.35")
+fig.tight_layout()
+fig.savefig(FIGURES / "curves_new_domains.png", dpi=300, bbox_inches="tight")
+plt.show()
+""")
+
+code(r"""
+from scm_to_mdp.envs.aircraft import Aircraft
+from scm_to_mdp.envs.drone import Drone
+from scm_to_mdp.envs.frozen_lake import FrozenLake
+from scm_to_mdp.envs.sepsis import Sepsis
+from scm_to_mdp.envs.stock_trading import StockTrading
+from scm_to_mdp.envs.taxi import Taxi
+
+names |= {"Taxi": Taxi("deterministic", 0).state_vars, "FrozenLake 4x4": FrozenLake("4x4", 1, 0).state_vars,
+          "Sepsis medium": Sepsis("medium", 0).state_vars, "Drone 4": Drone(4, 1, 0).state_vars,
+          "Stock Trading 2x2": StockTrading(2, 2, 0).state_vars, "Aircraft 3x3": Aircraft(3, 3, 0).state_vars}
+cost = []
+for r in uniform_runs:
+    if r["transitions"] != 100_000:
+        continue
+    pts = {p["role"]: p for p in r["points"] if p["valid"]}
+    for i, name in enumerate(names[r["domain"]]):
+        relaxed = pts.get(f"variable {i} without assumption")
+        if relaxed is not None and "tightest" in pts:
+            cost.append({"domain": r["domain"], "variable": name, "drop": pts["tightest"]["guaranteed"] - relaxed["guaranteed"]})
+cost = pd.DataFrame(cost)
+fig, axes = plt.subplots(2, 3, figsize=(13, 5.2))
+for ax, dom in zip(axes.ravel(), new_domains):
+    c = cost[cost.domain == dom].groupby("variable", sort=False)["drop"].mean() if not cost.empty else pd.Series(dtype=float)
+    ax.bar(range(len(c)), c.values, color="#0072B2")
+    ax.set_xticks(range(len(c)))
+    ax.set_xticklabels(c.index, fontsize=7, rotation=30)
+    ax.set_title(f"{dom}: value lost if one variable's bound is dropped", fontsize=8)
+fig.tight_layout()
+fig.savefig(FIGURES / "per_variable_new_domains.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+timing_new = pd.DataFrame([{"domain": r["domain"], "logger": r.get("logger", "random"), "transitions": r["transitions"], "states": r["states"],
+                            "seconds (everything)": r["seconds"], "peak MB": r["peak MB"], "vectors": len(r["points"])} for r in new_runs])
+display(timing_new.groupby(["domain", "logger", "transitions"]).mean().style.set_caption("time and memory on the new domains (mean over 5 seeds)").format(precision=1))
+""")
+
+md("**Reading** NEWDOM_READING_PLACEHOLDER")
+
+md("## 8. Referee reports\n\nREFEREE_PLACEHOLDER")
+
+md("## 9. Limits\n\nLIMITS_PLACEHOLDER")
 
 nb = {
     "cells": cells,
