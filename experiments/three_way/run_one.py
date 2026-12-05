@@ -1,0 +1,247 @@
+"""One run of the three-way comparison (Simao & Spaan 2019; Schnitzer, Abate, Parker 2026; the assumption curve):
+one domain, number of transitions, seed and arm group, all on the same logged data. Prints one JSON line.
+
+Data: episodes from the start distribution, logged by a softmax policy over the optimal action values (as Simao
+& Spaan, Sec. 5: a good stochastic baseline), horizon per domain. Everything is evaluated at the start
+distribution: the certified number of an arm ("promise"), the true value of its policy, the logger's value.
+
+Groups (one process each):
+    ours       the assumption curve: tightest vector (lower bounds), the true in-degrees (oracle), no assumption;
+               "fed" (discovery on the first half of the episodes, per-graph intervals on the second half) and
+               "combined" (ours at delta / 2 intersected with fed at delta / 2)
+    schnitzer  per-graph intervals (tool/curve_arms.graph_bounds) on the true graph (oracle), the DYNOTEARS
+               graph, the true graph minus one parent per variable, and the full graph
+    spibb      SL-SPIBB (Simao & Spaan, IJCAI 2019) with d = true - 1, true, true + 1 and all state variables;
+               Factored SPIBB on the true graph (oracle); flat SPIBB
+    solvers    (small domains) our tightest and no-assumption intervals solved by box, McCormick, exact, recursive
+"""
+
+import json
+import resource
+import sys
+import time
+
+import numpy as np
+
+from scm_to_mdp.baselines import spibb
+from scm_to_mdp.discovery import dynotears
+from scm_to_mdp.envs.coffee import Coffee
+from scm_to_mdp.envs.stock_trading import StockTrading
+from scm_to_mdp.envs.sysadmin import SysAdmin
+from scm_to_mdp.envs.taxi import Taxi
+from scm_to_mdp.selection import bic_best
+from scm_to_mdp.solving import value_iteration
+from scm_to_mdp.tool import curve_arms as ca
+
+DELTA, GAMMA, TEMPERATURE = 0.05, 0.95, 1.0
+# domain -> (environment, horizon, SL-SPIBB's m and eps and flat SPIBB's m: Simao & Spaan, Table 1)
+DOMAINS = {
+    "SysAdmin 9": (lambda: SysAdmin(9, 0, topology="bidirectional"), 40, 10, 0.2, 100),
+    "Stock Trading 3x2": (lambda: StockTrading(3, 2, 0), 40, 20, 0.3, 10),
+    "Taxi": (lambda: Taxi("deterministic", 0), 200, 20, 0.01, 10),
+    "SysAdmin 4": (lambda: SysAdmin(4, 0), 40, 10, 0.2, 100),
+    "SysAdmin 5": (lambda: SysAdmin(5, 0), 40, 10, 0.2, 100),
+    "Coffee": (lambda: Coffee("coffee", 0), 40, 10, 0.2, 100),
+    "Stock Trading 2x2": (lambda: StockTrading(2, 2, 0), 40, 20, 0.3, 10),
+}
+
+
+def setup(domain: str, n: int, seed: int):
+    make, horizon, *_ = DOMAINS[domain]
+    env = make()
+    truth = env.ground_truth()
+    env.rng = np.random.default_rng(10_000)
+    meta = truth.learner_spec.read(env.sample(200, 20, "random"))  # states, actions, reward only
+    env_actions = truth.actions_of(meta)
+    P = env.P[:, env_actions]  # [S, K, S]
+    best = value_iteration.solve(P, meta.reward, GAMMA)
+    Q = meta.reward.R + P @ meta.reward.backup(best.V, GAMMA)  # [S, K]
+    scale = TEMPERATURE * max(float(Q.std(axis=1).mean()), 1e-9)
+    logits = (Q - Q.max(axis=1, keepdims=True)) / scale
+    pi_b = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)  # [S, K]: the logger
+    table = np.zeros((len(meta.B), env.n_actions))
+    table[:, env_actions] = pi_b
+    env.rng = np.random.default_rng(seed)
+    data = truth.learner_spec.read(env.sample(max(n // horizon, 2), horizon, table))
+    if not (np.array_equal(data.B, meta.B) and np.array_equal(data.actions, meta.actions)):
+        raise RuntimeError("the logged data do not contain every action of the domain")
+    S, K = len(data.B), len(data.actions)
+    true_factors = env.next_distributions(np.repeat(data.B, K, axis=0), np.tile(env_actions, S))
+    parents = {v: tuple(x for x in data.inputs if x in truth.true_parents[v]) for v in data.state_vars}
+    return {"env": env, "truth": truth, "data": data, "P": P, "pi_b": pi_b, "parents": parents,
+            "true_factors": true_factors.reshape(S, K, len(data.state_vars), -1), "start": truth.start,
+            "optimum": float(truth.start @ best.V),
+            "logger": float(truth.start @ value_iteration.policy_value(P, data.reward, pi_b, GAMMA))}  # fmt: skip
+
+
+def evaluate(ctx, solution, certified: bool) -> dict:
+    data, P = ctx["data"], ctx["P"]
+    policy = solution.probs if solution.probs is not None else solution.pi
+    true = value_iteration.policy_value(P, data.reward, policy, GAMMA)
+    acting = ~data.reward.terminal.astype(bool)
+    out = {"promise": float(ctx["start"] @ solution.V), "true value": float(ctx["start"] @ true),
+           "worse than logger": bool(ctx["start"] @ true < ctx["logger"] - 1e-9)}  # fmt: skip
+    if certified:
+        out["sound at start"] = bool(out["promise"] <= out["true value"] + 1e-6)
+        out["sound in acting states"] = bool((solution.V[acting] <= true[acting] + 1e-6).all())
+    return out
+
+
+def coverage(ctx, bounds) -> dict:
+    cards, t = ctx["data"].state_cards, ctx["true_factors"]
+    inside, width = [], []
+    for i, c in enumerate(cards):
+        lo, hi, p = bounds.lo[:, :, i, :c], bounds.hi[:, :, i, :c], t[:, :, i, :c]
+        inside.append(((lo <= p + 1e-9) & (p <= hi + 1e-9)).all(-1))
+        width.append((hi - lo).mean())
+    inside = np.stack(inside, -1)
+    return {
+        "truth inside": bool(inside.all()),
+        "rows outside": float(1 - inside.mean()),
+        "width": float(np.mean(width)),
+    }
+
+
+def interval_arm(ctx, name: str, bounds, solver: str = "recursive", **extra) -> dict:
+    t0 = time.perf_counter()
+    solution = ca.solve(bounds, ctx["data"], solver, GAMMA)
+    return {"arm": name, "solver": solver, **evaluate(ctx, solution, True), **coverage(ctx, bounds),
+            "solve seconds": time.perf_counter() - t0, **extra}  # fmt: skip
+
+
+def group_ours(ctx) -> list:
+    data, parents = ctx["data"], ctx["parents"]
+    true_k = tuple(len(parents[v]) for v in data.state_vars)
+    arms, t0 = [], time.perf_counter()
+    curve = ca.fit(data, DELTA)
+    seconds = time.perf_counter() - t0
+    floors = tuple(curve.floors)
+    info = {"floors": list(floors), "true in-degrees": list(true_k), "discovery seconds": seconds}
+    reachable = all(f is not None and f <= k for f, k in zip(floors, true_k, strict=True))
+    vectors = {"ours: tightest (lower bounds)": floors, "ours: no assumption": (None,) * len(floors)}
+    if all(k <= curve.bank.max_bound for k in true_k) and reachable:
+        vectors["ours: true in-degrees (oracle)"] = true_k
+    for name, kappa in vectors.items():
+        bounds, empty = ca.bounds_at(curve, kappa)
+        holds = all(k is None or k >= t for k, t in zip(kappa, true_k, strict=True))
+        arms.append(
+            interval_arm(
+                ctx, name, bounds, kappa=ca.json_kappa(kappa), **{"assumption holds": holds, "empty": empty}
+            )
+        )
+    # the combinations: discovery on the first half of the episodes; the vector is chosen from that half only
+    t0 = time.perf_counter()
+    chosen = {}
+
+    def lower_bounds_of_a(curve_a):
+        chosen["kappa"] = tuple(curve_a.floors)
+        return [chosen["kappa"]]
+
+    fed, graph, curve_a = ca.fed_bounds(data, lower_bounds_of_a, DELTA / 2, interval="time_uniform")
+    kappa_a = chosen["kappa"]
+    contains = all(set(parents[v]) <= set(graph.parents[v]) for v in data.state_vars)
+    extra = {
+        "kappa": ca.json_kappa(kappa_a),
+        "assumption holds": contains,
+        "graph contains the true parents": contains,
+    }
+    arms.append(
+        interval_arm(ctx, "fed: our structure (first half) + per-graph intervals (second half)", fed, **extra)
+    )
+    half = ca.fit(data, DELTA / 2)
+    usable = all(f is not None and (k is None or k >= f) for f, k in zip(half.floors, kappa_a, strict=True))
+    kappa_c = kappa_a if usable else tuple(half.floors)
+    ours_half, _ = ca.bounds_at(half, kappa_c)
+    combined, empty = ca.intersect(ours_half, fed)
+    holds = contains and all(k is None or k >= t for k, t in zip(kappa_c, true_k, strict=True))
+    arms.append(interval_arm(ctx, "combined: ours ∩ fed (delta / 2 each)", combined, kappa=ca.json_kappa(kappa_c),
+                             **{"assumption holds": holds, "empty": empty}))  # fmt: skip
+    info["combination seconds"] = time.perf_counter() - t0
+    return arms, info
+
+
+def group_schnitzer(ctx) -> list:
+    data, parents = ctx["data"], ctx["parents"]
+    t0 = time.perf_counter()
+    learned = bic_best.select(dynotears.fit(data, same_step=False), data).parents
+    dyno = {v: tuple(x for x in data.inputs if x in learned[v]) for v in data.state_vars}
+    dyno_seconds = time.perf_counter() - t0
+    minus = {v: tuple(x for x in ps if x != next((y for y in ps if y != v and y in data.state_vars), None))
+             for v, ps in parents.items()}  # fmt: skip
+    graphs = {"true graph (oracle)": parents, "DYNOTEARS graph": dyno, "true graph minus one parent": minus,
+              "full graph (all inputs)": {v: tuple(data.inputs) for v in data.state_vars}}  # fmt: skip
+    arms = []
+    for name, graph in graphs.items():
+        missed = sum(len(set(parents[v]) - set(graph[v])) for v in data.state_vars)
+        kinds = ca.INTERVALS if name == "true graph (oracle)" else ("cp_fixed",)
+        for kind in kinds:
+            bounds = ca.graph_bounds(data, graph, DELTA, kind)
+            arms.append(interval_arm(ctx, f"Schnitzer et al.: {name}", bounds, interval=kind,
+                                     **{"assumption holds": missed == 0, "missed edges": missed}))  # fmt: skip
+    return arms, {"dynotears seconds": dyno_seconds}
+
+
+def group_spibb(ctx, domain: str) -> list:
+    data, parents = ctx["data"], ctx["parents"]
+    _, _, m_sl, eps, m_flat = DOMAINS[domain]
+    n = len(data.state_vars)
+    d_true = max(sum(x in data.state_vars for x in ps) for ps in parents.values())
+    arms = []
+
+    def add(name, model, **extra):
+        t0 = time.perf_counter()
+        solution = spibb.solve(model, GAMMA)
+        arms.append({"arm": name, **evaluate(ctx, solution, False), "bootstrapped share": float(model.bootstrapped.mean()),
+                     "solve seconds": time.perf_counter() - t0, **extra})  # fmt: skip
+
+    for d in sorted({max(d_true - 1, 1), d_true, min(d_true + 1, n), n}):
+        label = (
+            "all state variables"
+            if d == n
+            else ("true" if d == d_true else ("true - 1" if d < d_true else "true + 1"))
+        )
+        t0 = time.perf_counter()
+        model = spibb.sl_model(data, d=d, m=m_sl, eps=eps, behaviour="mle")
+        add(
+            f"SL-SPIBB, d = {label}",
+            model,
+            d=d,
+            **{"assumption holds": d >= d_true, "model seconds": time.perf_counter() - t0},
+        )
+    add(
+        "Factored SPIBB, true graph (oracle)",
+        spibb.factored_model(data, parents, m=m_sl, behaviour="mle"),
+        **{"assumption holds": True},
+    )
+    add("flat SPIBB", spibb.flat_model(data, m=m_flat, behaviour="mle"), **{"assumption holds": True})
+    return arms, {"d true": d_true}
+
+
+def group_solvers(ctx) -> list:
+    data = ctx["data"]
+    curve = ca.fit(data, DELTA)
+    floors = tuple(curve.floors)
+    arms = []
+    for name, kappa in (("tightest", floors), ("no assumption", (None,) * len(floors))):
+        bounds, _ = ca.bounds_at(curve, kappa)
+        for solver in ca.SOLVERS:
+            arms.append(interval_arm(ctx, f"ours: {name}", bounds, solver=solver, kappa=ca.json_kappa(kappa)))
+    return arms, {"floors": list(floors)}
+
+
+def main(domain: str, n: int, seed: int, group: str):
+    ctx = setup(domain, n, seed)
+    t0 = time.perf_counter()
+    arms, info = (
+        {"ours": group_ours, "schnitzer": group_schnitzer, "solvers": group_solvers}[group](ctx)
+        if group != "spibb"
+        else group_spibb(ctx, domain)
+    )
+    record = {"domain": domain, "transitions": n, "logged": len(ctx["data"].df), "seed": seed, "group": group, "arms": arms,
+              "optimum": ctx["optimum"], "logger": ctx["logger"], "states": len(ctx["data"].B), "seconds": time.perf_counter() - t0,
+              "peak MB": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1e6 if sys.platform == "darwin" else 1e3), **info}  # fmt: skip
+    print(json.dumps(record))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], int(float(sys.argv[2])), int(sys.argv[3]), sys.argv[4])

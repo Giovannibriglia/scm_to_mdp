@@ -175,6 +175,16 @@ class _Target:
         found.sort(reverse=True)
         return [self.make_pair(cell, c1, c2, s) for s, c1, c2 in found[:top]]
 
+    def pairs_agreeing_on(self, M, other, top: int) -> list[Pair]:
+        """The best-separated pairs of cells of M + other that agree on M (they may differ in several inputs
+        of `other`). With other = a kept set that contains the parents, this is the witness of the power
+        theorem: it rejects M when M misses parents with a large enough effect, also when they act only
+        together (structure_learning_claude, 2026-12-05, after the superset tests of Strehl et al. 2007 and
+        Rosenberg & Mansour 2021)."""
+        Q = tuple(sorted(set(M) | set(other)))
+        cell, visits, lo, hi = self.stats(Q)
+        return self._pairs_compact(None, M, cell, visits, lo, hi, top)
+
     def _pairs_compact(self, x, others, cell, visits, lo, hi, top):
         context, _ = cell_index(self.X, self.cards, tuple(sorted(others)))
         found = []
@@ -379,6 +389,7 @@ def learn_structure(
     pair_bytes: float = 2e8,
     rounds: int = 8,
     representatives: int = 8,
+    cross: int = 4,
 ) -> tuple[list[TargetStructure], Level, IntervalCache]:
     """For every target: kept parent sets for k = 0..max_bound, the lower bound L, and the labels, all on the
     event of level.py (probability >= 1 - delta for all targets together, at any number of transitions)."""
@@ -429,6 +440,24 @@ def learn_structure(
                             if p.rejects(M):
                                 pairs.append(p)
                                 added += 1
+                if added == 0:  # last resort: refine each member against the union with another member
+                    members = [tuple(P) + tuple(A[: k - len(P)]) for P, A in blocks[:cross]] + [tuple(greedy)]
+                    for M in members[:-1]:
+                        for other in members:
+                            if set(other) <= set(M):
+                                continue
+                            for p in target.pairs_agreeing_on(M, other, top=1):
+                                if p.rejects(M):
+                                    pairs.append(p)
+                                    added += 1
+                if added == 0:  # then every pair of further inputs (parents that act only together)
+                    for M in members[:-1]:
+                        rest = [z for z in range(D) if z not in M]
+                        for other in itertools.combinations(rest, 2):
+                            for p in target.pairs_agreeing_on(M, other, top=1):
+                                if p.rejects(M):
+                                    pairs.append(p)
+                                    added += 1
                 if added == 0:
                     break
         out.append(_summarise(list(pairs), D, max_bound, no_assumption))

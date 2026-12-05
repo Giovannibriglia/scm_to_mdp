@@ -398,3 +398,23 @@ def test_tighter_vectors_are_not_worse_under_a_budget():
     weaker = res.value_at(tuple(None for _ in tight.bounds))
     if tight.valid and weaker.valid:
         assert len(tight.kept_state) >= len(weaker.kept_state)
+
+
+def test_parents_that_act_only_together_are_found():
+    """Referee 2026-12-05: an XOR of two parents among 20 inputs was missed by one-input refinement."""
+    hits = 0
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        X = rng.integers(0, 2, (20_000, 20))
+        p = np.where(X[:, 18] ^ X[:, 19], 0.8, 0.2)
+        T = (rng.random(20_000) < p).astype(int)[:, None]
+        data = Transitions(X, tuple([2] * 20), T, 1)
+        s = learn_structure(data, 3)[0][0]
+        assert s.lower_bound is not None and s.lower_bound <= 2
+        assert all(
+            x in (18, 19)
+            for x, lab in s.labels.items()
+            if lab != "possible" and lab != "if at most 1 parents"
+        )
+        hits += s.lower_bound == 2
+    assert hits >= 2
