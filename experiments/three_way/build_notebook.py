@@ -58,7 +58,7 @@ import matplotlib.pyplot as plt
 setup()
 plt.rcParams.update({"figure.dpi": 130, "axes.grid": False})
 FIGURES = Path("outputs/three_way")
-runs = [json.loads(line) for line in (FIGURES / "runs.jsonl").read_text().splitlines()]
+runs = [json.loads(line) for line in (FIGURES / "runs_curve.jsonl").read_text().splitlines()]
 errors = [r for r in runs if "error" in r]
 runs = [r for r in runs if "error" not in r]
 print(f"{len(runs)} runs, {len(errors)} errors or limits")
@@ -66,14 +66,83 @@ rows = []
 for r in runs:
     for a in r["arms"]:
         rows.append({"domain": r["domain"], "transitions": r["transitions"], "seed": r["seed"], "group": r["group"],
-                     "optimum": r["optimum"], "logger": r["logger"], **a})
+                     "optimum": r["optimum"], "logger": r["logger"], "random": r.get("random", np.nan), **a})
 arms = pd.DataFrame(rows)
 MAIN = ["SysAdmin 9", "Stock Trading 3x2", "Taxi"]
 main = arms[arms.domain.isin(MAIN) & (arms.group != "solvers")].copy()
-main["label"] = main["arm"] + np.where(main["interval"].notna() & (main.group == "schnitzer"), " [" + main["interval"].fillna("") + "]", "")
+per_graph = main["interval"].notna() & ((main.group == "schnitzer") | main["arm"].str.startswith("our graph"))
+main["label"] = main["arm"] + np.where(per_graph, " [" + main["interval"].fillna("") + "]", "")
 """)
 
-md("## 2. The comparison")
+md("""
+## 2. The results in two figures (as in the CLeaR paper)
+
+Conventions of the paper: the **normalised value** is (V − V_random) / (V* − V_random) at the start distribution, so 0 is the uniformly random policy and 1 the optimum; a line is the mean over 5 seeds and the band a 95% t-interval; "held" is the share of runs in which the number a method reports is at most the true value of its policy in every state where the agent acts.
+""")
+
+code(r"""
+from scipy import stats
+
+LINES = [  # label in the data, legend, colour, marker, line style
+    ("ours: tightest (lower bounds)", "ours: tightest vector", "#0072B2", "o", "-"),
+    ("ours: no assumption", "ours: no assumption", "#56B4E9", "s", "-"),
+    ("our graph + per-graph intervals, all data (no split) [cp_fixed]", "our graph + Schnitzer et al. learning, all data", "#009E73", "D", "-"),
+    ("Schnitzer et al.: true graph (oracle) [cp_fixed]", "Schnitzer et al., true graph (oracle)", "#555555", "^", "--"),
+    ("Schnitzer et al.: DYNOTEARS graph [cp_fixed]", "Schnitzer et al., DYNOTEARS graph (the CLeaR pipeline's route)", "#E69F00", "v", "-"),
+    ("Schnitzer et al.: full graph (all inputs) [cp_fixed]", "Schnitzer et al., full graph", "#F0E442", "<", "-"),
+    ("SL-SPIBB, d = true", "SL-SPIBB, d true (Simão & Spaan)", "#CC79A7", "P", "-"),
+    ("flat SPIBB", "flat SPIBB", "#882255", "X", "-"),
+]
+main["norm value"] = (main["true value"] - main["random"]) / (main["optimum"] - main["random"])
+main["norm promise"] = (main["promise"] - main["random"]) / (main["optimum"] - main["random"])
+main["held %"] = 100 * main["held"].astype(float)
+
+
+def cell_stats(frame, column):
+    g = frame.groupby("transitions")[column].agg(["mean", "std", "count"])
+    half = stats.t.ppf(0.975, (g["count"] - 1).clip(lower=1)) * g["std"].fillna(0) / np.sqrt(g["count"])
+    return g.index.to_numpy(), g["mean"].to_numpy(), (g["mean"] - half).to_numpy(), (g["mean"] + half).to_numpy()
+
+
+def paper_figure(rows, name):
+    fig, axes = plt.subplots(len(rows), 3, figsize=(9.6, 2.5 * len(rows)), sharex=True, sharey="row", squeeze=False)
+    handles = []
+    for label, legend, colour, marker, ls in LINES:
+        for j, domain in enumerate(MAIN):
+            sub = main[(main.domain == domain) & (main.label == label)]
+            if sub.empty:
+                continue
+            for i, (column, _, _) in enumerate(rows):
+                x, mean, lo, hi = cell_stats(sub, column)
+                axes[i, j].fill_between(x, lo, hi, color=colour, alpha=0.15, lw=0)
+                line, = axes[i, j].plot(x, mean, color=colour, lw=1.3, marker=marker, ms=3.6, mec="white", mew=0.5, ls=ls, label=legend)
+        handles.append(line)
+    for j, domain in enumerate(MAIN):
+        axes[0, j].set_title(domain, pad=4)
+        for i, (column, ylabel, limits) in enumerate(rows):
+            ax = axes[i, j]
+            ax.set_xscale("log")
+            ax.set_xticks([1e3, 1e4, 1e5])
+            if limits:
+                ax.set_ylim(*limits)
+            ax.axhline(100 * 0.95 if column == "held %" else 0, color="0.6", lw=0.6, ls=":")
+            if j == 0:
+                ax.set_ylabel(ylabel)
+        axes[-1, j].set_xlabel("transitions")
+    fig.tight_layout(w_pad=1.0, h_pad=0.9)
+    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=2, handlelength=2.6, columnspacing=1.4, borderaxespad=0, fontsize=7)
+    fig.savefig(FIGURES / f"{name}.png", dpi=300, bbox_inches="tight")
+    fig.savefig(FIGURES / f"{name}.pdf", bbox_inches="tight")
+    plt.show()
+
+
+paper_figure([("norm value", "normalised value", (-1.15, 1.08)), ("held %", "reported value held (% of runs)", (-4, 104))], "value_and_held")
+paper_figure([("norm promise", "normalised reported value", (-1.15, 1.3))], "reported_value")
+""")
+
+md("**Reading** PAPERFIG_PLACEHOLDER")
+
+md("## 3. The comparison in numbers")
 
 code(r"""
 def table(domain):
@@ -102,7 +171,7 @@ SHOW = [("ours: tightest (lower bounds)", "ours: tightest", "#0072B2"), ("ours: 
         ("SL-SPIBB, d = all state variables", "SL-SPIBB, d = all", "#AA4499")]
 fig, axes = plt.subplots(2, 3, figsize=(14, 7.5), sharey="col")
 for col, domain in enumerate(MAIN):
-    for row, n in enumerate((20_000, 100_000)):
+    for row, n in enumerate((10_000, 100_000)):
         ax = axes[row, col]
         part = main[(main.domain == domain) & (main.transitions == n)]
         names, y = [], 0

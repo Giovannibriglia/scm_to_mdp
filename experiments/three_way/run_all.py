@@ -11,10 +11,10 @@ from pathlib import Path
 
 import psutil
 
-OUT = Path("outputs/three_way/runs.jsonl")
-WORKERS, TIMEOUT, MEMORY_GB = 6, 2400, 8.0
+OUT = Path("outputs/three_way/runs_curve.jsonl")
+WORKERS, TIMEOUT, MEMORY_GB = 6, 600, 8.0
 MAIN = ("SysAdmin 9", "Stock Trading 3x2", "Taxi")
-RUNS = [(d, n, s, g) for d in MAIN for n, seeds in ((20_000, 10), (100_000, 5)) for s in range(seeds)
+RUNS = [(d, n, s, g) for d in MAIN for n, seeds in ((1_000, 5), (3_000, 5), (10_000, 5), (30_000, 5), (100_000, 5)) for s in range(seeds)
         for g in ("ours", "schnitzer", "spibb")]  # fmt: skip
 RUNS += [
     (d, 20_000, s, "solvers")

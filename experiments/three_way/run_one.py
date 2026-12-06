@@ -34,6 +34,7 @@ from scm_to_mdp.solving import value_iteration
 from scm_to_mdp.tool import curve_arms as ca
 
 DELTA, GAMMA, TEMPERATURE = 0.05, 0.95, 1.0
+COMBINATIONS = False  # the fed and combined arms (section 3 of the notebook used True, at 20,000 and 100,000)
 # domain -> (environment, horizon, SL-SPIBB's m and eps and flat SPIBB's m: Simao & Spaan, Table 1)
 DOMAINS = {
     "SysAdmin 9": (lambda: SysAdmin(9, 0, topology="bidirectional"), 40, 10, 0.2, 100),
@@ -71,6 +72,7 @@ def setup(domain: str, n: int, seed: int):
     return {"env": env, "truth": truth, "data": data, "P": P, "pi_b": pi_b, "parents": parents,
             "true_factors": true_factors.reshape(S, K, len(data.state_vars), -1), "start": truth.start,
             "optimum": float(truth.start @ best.V),
+            "random": float(truth.start @ value_iteration.policy_value(P, data.reward, np.full(pi_b.shape, 1 / pi_b.shape[1]), GAMMA)),
             "logger": float(truth.start @ value_iteration.policy_value(P, data.reward, pi_b, GAMMA))}  # fmt: skip
 
 
@@ -80,7 +82,8 @@ def evaluate(ctx, solution, certified: bool) -> dict:
     true = value_iteration.policy_value(P, data.reward, policy, GAMMA)
     acting = ~data.reward.terminal.astype(bool)
     out = {"promise": float(ctx["start"] @ solution.V), "true value": float(ctx["start"] @ true),
-           "worse than logger": bool(ctx["start"] @ true < ctx["logger"] - 1e-9)}  # fmt: skip
+           "worse than logger": bool(ctx["start"] @ true < ctx["logger"] - 1e-9),
+           "held": bool((solution.V[acting] <= true[acting] + 1e-6).all())}  # fmt: skip
     if certified:
         out["sound at start"] = bool(out["promise"] <= out["true value"] + 1e-6)
         out["sound in acting states"] = bool((solution.V[acting] <= true[acting] + 1e-6).all())
@@ -129,34 +132,48 @@ def group_ours(ctx) -> list:
                 ctx, name, bounds, kappa=ca.json_kappa(kappa), **{"assumption holds": holds, "empty": empty}
             )
         )
-    # the combinations: discovery on the first half of the episodes; the vector is chosen from that half only
-    t0 = time.perf_counter()
-    chosen = {}
+    if COMBINATIONS:  # two more discoveries per run; off in the sweep over data sizes
+        # the combinations: discovery on the first half of the episodes; the vector is chosen from that half only
+        t0 = time.perf_counter()
+        chosen = {}
 
-    def lower_bounds_of_a(curve_a):
-        chosen["kappa"] = tuple(curve_a.floors)
-        return [chosen["kappa"]]
+        def lower_bounds_of_a(curve_a):
+            chosen["kappa"] = tuple(curve_a.floors)
+            return [chosen["kappa"]]
 
-    fed, graph, curve_a = ca.fed_bounds(data, lower_bounds_of_a, DELTA / 2, interval="time_uniform")
-    kappa_a = chosen["kappa"]
-    contains = all(set(parents[v]) <= set(graph.parents[v]) for v in data.state_vars)
-    extra = {
-        "kappa": ca.json_kappa(kappa_a),
-        "assumption holds": contains,
-        "graph contains the true parents": contains,
-    }
-    arms.append(
-        interval_arm(ctx, "fed: our structure (first half) + per-graph intervals (second half)", fed, **extra)
-    )
-    half = ca.fit(data, DELTA / 2)
-    usable = all(f is not None and (k is None or k >= f) for f, k in zip(half.floors, kappa_a, strict=True))
-    kappa_c = kappa_a if usable else tuple(half.floors)
-    ours_half, _ = ca.bounds_at(half, kappa_c)
-    combined, empty = ca.intersect(ours_half, fed)
-    holds = contains and all(k is None or k >= t for k, t in zip(kappa_c, true_k, strict=True))
-    arms.append(interval_arm(ctx, "combined: ours ∩ fed (delta / 2 each)", combined, kappa=ca.json_kappa(kappa_c),
-                             **{"assumption holds": holds, "empty": empty}))  # fmt: skip
-    info["combination seconds"] = time.perf_counter() - t0
+        fed, graph, curve_a = ca.fed_bounds(data, lower_bounds_of_a, DELTA / 2, interval="time_uniform")
+        kappa_a = chosen["kappa"]
+        contains = all(set(parents[v]) <= set(graph.parents[v]) for v in data.state_vars)
+        extra = {
+            "kappa": ca.json_kappa(kappa_a),
+            "assumption holds": contains,
+            "graph contains the true parents": contains,
+        }
+        arms.append(
+            interval_arm(
+                ctx, "fed: our structure (first half) + per-graph intervals (second half)", fed, **extra
+            )
+        )
+        half = ca.fit(data, DELTA / 2)
+        usable = all(
+            f is not None and (k is None or k >= f) for f, k in zip(half.floors, kappa_a, strict=True)
+        )
+        kappa_c = kappa_a if usable else tuple(half.floors)
+        ours_half, _ = ca.bounds_at(half, kappa_c)
+        combined, empty = ca.intersect(ours_half, fed)
+        holds = contains and all(k is None or k >= t for k, t in zip(kappa_c, true_k, strict=True))
+        arms.append(interval_arm(ctx, "combined: ours ∩ fed (delta / 2 each)", combined, kappa=ca.json_kappa(kappa_c),
+                                 **{"assumption holds": holds, "empty": empty}))  # fmt: skip
+        info["combination seconds"] = time.perf_counter() - t0
+    # the learned graph (union of the kept parent sets at the tightest vector) with per-graph intervals on ALL
+    # the data, at the level of that graph only: no split, so the level ignores that the graph was selected
+    graph = curve.parents(floors)
+    contains = all(set(parents[v]) <= set(graph[v]) for v in data.state_vars)
+    for kind in ("cp_fixed", "time_uniform"):
+        bounds = ca.graph_bounds(data, graph, DELTA, kind)
+        arms.append(interval_arm(ctx, "our graph + per-graph intervals, all data (no split)", bounds, interval=kind,
+                                 **{"assumption holds": contains, "graph contains the true parents": contains,
+                                    "graph edges": sum(len(ps) for ps in graph.values())}))  # fmt: skip
     return arms, info
 
 
@@ -238,7 +255,7 @@ def main(domain: str, n: int, seed: int, group: str):
         else group_spibb(ctx, domain)
     )
     record = {"domain": domain, "transitions": n, "logged": len(ctx["data"].df), "seed": seed, "group": group, "arms": arms,
-              "optimum": ctx["optimum"], "logger": ctx["logger"], "states": len(ctx["data"].B), "seconds": time.perf_counter() - t0,
+              "optimum": ctx["optimum"], "logger": ctx["logger"], "random": ctx["random"], "states": len(ctx["data"].B), "seconds": time.perf_counter() - t0,
               "peak MB": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1e6 if sys.platform == "darwin" else 1e3), **info}  # fmt: skip
     print(json.dumps(record))
 
