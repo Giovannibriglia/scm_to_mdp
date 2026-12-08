@@ -325,7 +325,9 @@ def group_merged(ctx) -> list:
     free, _ = ca.bounds_at(curve, none)
     arms = []
     sets = [x.get("indices") for x in per_variable]
-    inside = all(x is True for x in info["recommended set contains the true parents"])
+    inside = all(
+        x is not False for x in info["recommended set contains the true parents"]
+    )  # None: no assumption
     for name, vector in (
         ("merged: recommended k", kappa),
         ("merged: recommended sets", None),

@@ -245,6 +245,11 @@ class FactorBank:
         """The factor intervals of the vector kappa (k_i or None per state variable)."""
         out = []
         for i, k in enumerate(kappa):
+            if k is not None and k > self.max_bound:
+                raise ValueError(
+                    f"variable {i}: the bound {k} is above the largest size tested ({self.max_bound}); "
+                    "no kept sets exist for it, so no interval is valid under it. Use None (no assumption)."
+                )
             ks = [k] if not nested or k is None else list(range(k, self.max_bound + 1))
             factor = [g for kk in ks for g in self.groups(i, kk)]
             if self.tight_level is not None and k is not None and self.structures[i].lower_bound is not None:

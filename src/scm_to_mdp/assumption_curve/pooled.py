@@ -99,7 +99,8 @@ def pooled_test(data: Transitions, i: int, max_bound: int, alpha: float) -> dict
 
 
 def _step(scores: SetScores, S: tuple, extra: tuple) -> tuple[float, int, float]:
-    """The likelihood-ratio test of adding the inputs `extra` to S: (G2, df, p-value). df sums, over the
+    """The likelihood-ratio test of adding the inputs `extra` to S: (G2, df, log p-value: the log
+    keeps very small p-values apart, where the p-value itself underflows to 0). df sums, over the
     visited cells c of S, (values of the target seen in c - 1) * (cells of S + extra inside c - 1): the
     usual adjustment for zero counts."""
     X, y = scores.X, scores.y
@@ -118,31 +119,33 @@ def _step(scores: SetScores, S: tuple, extra: tuple) -> tuple[float, int, float]
     parts = np.bincount(fine[:, 0], minlength=m)
     df = int((np.maximum(seen - 1, 0) * np.maximum(parts - 1, 0)).sum())
     g2 = 2 * (ml_new - ml)
-    return g2, df, (float(chi2.sf(g2, df)) if df > 0 else 1.0)
+    return g2, df, (float(chi2.logsf(g2, df)) if df > 0 else 0.0)
 
 
 def recommend(scores: SetScores, start, max_bound: int, level: float = 0.05) -> tuple[tuple, list, int]:
     """Forward selection from the set `start`. At each step the input with the smallest p-value of the
-    likelihood-ratio test given the current set is added if p <= level / (candidates left): once the set
-    contains the parents every candidate is a true null, so the chance of ever adding a further input is
-    about `level`. When no single input passes, one pass over pairs of inputs at level / (number of pairs)
-    looks for parents that act only together. No backward step (it could only lower the size). Returns
-    (the set, the steps [(inputs, G2, df, p)], the candidates that could not be tested at the last step
-    for lack of cells with two values: with any of those the size is not supported by the data).
-    The result is an assumption to plan under, never a finding (structure_learning_claude, 2026-12-08)."""
-    S, steps, untested = tuple(sorted(start)), [], 0
+    likelihood-ratio test given the current set is added if p <= level / (candidates left). When no single
+    input passes, one pass over pairs of inputs at level / (number of pairs) looks for parents that act
+    only together. Once the set contains the parents every candidate is a true null, so the chance of
+    adding a further input at a step is at most about twice `level`. No backward step (it could only lower
+    the size). Returns (the set, the steps [(inputs, G2, df, log p)], the inputs outside the final set
+    that cannot be tested against it for lack of cells with two values: with any of those the size is not
+    supported by the data). The result is an assumption to plan under, never a finding
+    (structure_learning_claude, 2026-12-08)."""
+    S, steps = tuple(sorted(start)), []
+    n_inputs = len(scores.cards)
     while len(S) < max_bound:
-        rest = [j for j in range(len(scores.cards)) if j not in S]
+        rest = [j for j in range(n_inputs) if j not in S]
         tried = [((j,), *_step(scores, S, (j,))) for j in rest]
-        untested = sum(t[2] == 0 for t in tried)
-        best = min(tried, key=lambda t: t[3], default=None)
-        passed = best is not None and best[3] <= level / len(rest)
+        best = min(tried, key=lambda t: (t[3], -t[1]), default=None)  # ties: the larger statistic
+        passed = best is not None and best[3] <= math.log(level / len(rest))
         if not passed and len(S) + 2 <= max_bound and len(rest) >= 2:
             pairs = [(pair, *_step(scores, S, pair)) for pair in itertools.combinations(rest, 2)]
-            best = min(pairs, key=lambda t: t[3])
-            passed = best[3] <= level / len(pairs)
+            best = min(pairs, key=lambda t: (t[3], -t[1]))
+            passed = best[3] <= math.log(level / len(pairs))
         if not passed:
             break
         S = tuple(sorted((*S, *best[0])))
         steps.append(best)
+    untested = sum(_step(scores, S, (j,))[1] == 0 for j in range(n_inputs) if j not in S)
     return S, steps, untested

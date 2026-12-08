@@ -185,3 +185,80 @@ def test_the_pooled_test_keeps_every_set_that_contains_the_parents():
             assert set(start) <= set(chosen) and len(chosen) <= 3
             exact += n == 20_000 and L == len(parents[i])
     assert exact > 0
+
+
+def test_a_bound_above_the_largest_tested_size_is_refused():
+    _, _, _, data, _, _, cards = _sysadmin(3, 2_000, 0)
+    structures, level, cache = learn_structure(data, 2)
+    bank = FactorBank(data, structures, level, cache)
+    with pytest.raises(ValueError, match="largest size tested"):
+        bank.model([3] * len(cards))
+    bank.model([None] * len(cards))
+
+
+def test_the_logger_safe_step_moves_a_poor_logger_and_stays_above_it():
+    """A uniformly random logger with many transitions: the step must move probability (the other test of
+    this step never does), and the result must still be at least the logger in every state."""
+    from scm_to_mdp.assumption_curve.safe_improvement import improve_on_logger
+    from scm_to_mdp.solving import value_iteration
+
+    env, truth, meta, data, _, _, cards = _sysadmin(3, 40_000, 1)
+    S, K = len(meta.B), len(meta.actions)
+    logger = np.full((S, K), 1 / K)
+    structures, level, cache = learn_structure(data, 3)
+    bank = FactorBank(data, structures, level, cache)
+    factors, _ = bank.model([s.lower_bound for s in structures]).at(_rows(meta, data, cards))
+
+    def intervals_of(block):
+        return [
+            [(lo.reshape(S, K, -1)[block, a], hi.reshape(S, K, -1)[block, a]) for lo, hi in factors]
+            for a in range(K)
+        ]
+
+    out = improve_on_logger(
+        logger,
+        list(cards),
+        intervals_of,
+        lambda b: meta.reward.R[b],
+        lambda V: meta.reward.backup(V, 0.5),
+        0.5,
+    )
+    assert out["moved"] > 0.1 and out["rounds"] >= 1
+    P = env.P[:, truth.actions_of(meta)]
+    base = value_iteration.policy_value(P, meta.reward, logger, 0.5)
+    true = value_iteration.policy_value(P, meta.reward, out["probs"], 0.5)
+    assert (true >= base - 1e-8).all() and true.mean() > base.mean() + 0.1
+    assert (out["bound"] <= true + 1e-6).all()
+
+
+def test_tight_intervals_contain_the_true_probabilities():
+    env, truth, meta, data, _, parents, cards = _sysadmin(3, 20_000, 5)
+    structures, level, cache = learn_structure(data, 3)
+    assert all(s.lower_bound == len(pa) for s, pa in zip(structures, parents, strict=True))
+    ext = Extensions(tight_intervals=True)
+    bank = FactorBank(data, structures, level, cache, tight_level=ext.tight_level(data, 0.05))
+    rows = _rows(meta, data, cards)
+    S, K = len(meta.B), len(meta.actions)
+    true = env.next_distributions(np.repeat(meta.B, K, axis=0), np.tile(truth.actions_of(meta), S))
+    factors, empty = bank.model([s.lower_bound for s in structures]).at(rows)
+    assert sum(empty) == 0
+    for i, (lo, hi) in enumerate(factors):
+        p = true[:, i, : lo.shape[1]]
+        assert (lo <= p + 1e-9).all() and (p <= hi + 1e-9).all()
+
+
+def test_recommend_separates_very_small_p_values():
+    """Two inputs with p-values that both underflow to 0: the one with the larger statistic must be taken
+    (the parent), not the one with the smaller index (its noisy copy)."""
+    from scm_to_mdp.assumption_curve import Transitions
+    from scm_to_mdp.assumption_curve.pooled import SetScores, recommend
+
+    rng = np.random.default_rng(0)
+    n = 200_000
+    x2 = rng.integers(0, 2, n)
+    x0 = np.where(rng.random(n) < 0.97, x2, 1 - x2)
+    x1 = rng.integers(0, 2, n)
+    y = np.where(rng.random(n) < 0.95, x2, 1 - x2)
+    data = Transitions(np.column_stack([x0, x1, x2]), (2, 2, 2), y[:, None], 1)
+    chosen, _, _ = recommend(SetScores(data, 0), (), 1)
+    assert chosen == (2,)
