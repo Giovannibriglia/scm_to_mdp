@@ -17,7 +17,11 @@ MAIN = ("SysAdmin 9", "Stock Trading 3x2", "Taxi")
 SIZES = (1_000, 3_000, 10_000, 30_000, 100_000)
 SEEDS = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 RUNS = [
-    (d, n, s, g) for s in range(SEEDS) for n in SIZES for d in MAIN for g in ("merged", "spibb", "oracle")
+    (d, n, s, g)
+    for s in range(SEEDS)
+    for n in SIZES
+    for d in MAIN
+    for g in ("merged", "spibb", "oracle", "lagonly", "slvariant", "safe")
 ]
 RUNS += [(d, 10_000, s, "sens") for s in range(5) for d in MAIN[:2]]
 
@@ -25,8 +29,8 @@ RUNS += [(d, 10_000, s, "sens") for s in range(5) for d in MAIN[:2]]
 def done() -> set:
     if not OUT.exists():
         return set()
-    rows = map(json.loads, OUT.read_text().splitlines())
-    return {(r["domain"], r["transitions"], r["seed"], r["group"]) for r in rows}
+    rows = map(json.loads, OUT.read_text().splitlines())  # a run that hit a limit is tried again
+    return {(r["domain"], r["transitions"], r["seed"], r["group"]) for r in rows if "error" not in r}
 
 
 def run(job):

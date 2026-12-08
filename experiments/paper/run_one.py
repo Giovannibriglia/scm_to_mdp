@@ -14,6 +14,8 @@ Groups (one process each):
              estimated logger; Factored SPIBB on the true graph and flat SPIBB (true logger)
     oracle   per-graph intervals on the true graph (Schnitzer, Abate & Parker 2026 style), robust policy
     sens     our method with other test levels and other largest tested sizes
+    lagonly  the route of F. Madaleno's note: lag-only DYNOTEARS on a first batch, per-graph intervals on a
+             second batch; and the same learner with intervals on the same data
 """
 
 import dataclasses
@@ -170,11 +172,102 @@ def group_spibb(ctx, domain: str):
     return arms, {"d given": d_true}
 
 
+def group_slvariant(ctx, domain: str):
+    """Their SL-SPIBB with one change, made because our copy as written falls below the logger on SysAdmin
+    with much data while their Figure 2 does not: a (state, action) pair the structure learner cannot settle
+    keeps the flat estimate of its row (as Factored and flat SPIBB do for their own unknown pairs), where
+    their Algorithm 3 makes it absorbing. The policy still copies the logger on those pairs."""
+    data, parents = ctx["data"], ctx["parents"]
+    _, _, m_sl, eps, m_flat = ro.DOMAINS[domain]
+    d_true = max(sum(x in data.state_vars for x in ps) for ps in parents.values())
+    t0 = time.perf_counter()
+    model = spibb.sl_model(data, d=min(d_true, len(data.state_vars)), m=m_sl, eps=eps, behaviour="mle",
+                           observed_only=True)  # fmt: skip
+    flat = spibb.flat_model(data, m=m_flat, behaviour="mle")
+    P = np.where(model.bootstrapped[:, :, None], flat.P, model.P)
+    model = dataclasses.replace(model, P=P, behaviour=ctx["pi_b"])
+    seconds = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    solution = spibb.solve(model, GAMMA)
+    arm = {"arm": "SL-SPIBB, true logger, unknown pairs keep the flat estimate", **ro.evaluate(ctx, solution, False),
+           **returns(ctx, solution), "bootstrapped share": float(model.bootstrapped.mean()),
+           "model seconds": seconds, "solve seconds": time.perf_counter() - t0}  # fmt: skip
+    return [arm], {"d given": d_true}
+
+
+def group_safe(ctx):
+    """Our logger mode: discovery by the pooled test (the ablation shows the pair tests add little), the
+    intervals at the recommended bounds and with no assumption, then the policy that moves away from the
+    TRUE logger only where the intervals certify it (assumption_curve/safe_improvement.py)."""
+    data, parents = ctx["data"], ctx["parents"]
+    true_k = tuple(len(parents[v]) for v in data.state_vars)
+    curve, kappa, _ = ca.fit_merged(data, DELTA, pair=False)
+    base = horizon_value(ctx["P"], data.reward, ctx["pi_b"], ctx["horizon"])
+    exact = value_iteration.policy_value(ctx["P"], data.reward, ctx["pi_b"], GAMMA)
+    arms = []
+    for name, vector in (("recommended bounds", kappa), ("no assumption", (None,) * len(kappa))):
+        bounds, _ = ca.bounds_at(curve, vector)
+        t0 = time.perf_counter()
+        solution = ca.solve_from_logger(bounds, data, ctx["pi_b"], GAMMA, rounds=2)
+        true = value_iteration.policy_value(ctx["P"], data.reward, solution.probs, GAMMA)
+        got = horizon_value(ctx["P"], data.reward, solution.probs, ctx["horizon"])
+        holds = all(k is None or k >= t for k, t in zip(vector, true_k, strict=True))
+        arms.append({"arm": f"merged, logger mode ({name})", **ro.evaluate(ctx, solution, True),
+                     **returns(ctx, solution), "assumption holds": holds, "kappa": ca.json_kappa(vector),
+                     "value below the logger in some state": bool((true < exact - 1e-6).any()),
+                     "return below the logger in some state": bool((got < base - 1e-6).any()),
+                     "probability moved": float(np.abs(solution.probs - ctx["pi_b"]).sum(1).mean() / 2),
+                     "solve seconds": time.perf_counter() - t0})  # fmt: skip
+    return arms, {}
+
+
 def group_oracle(ctx):
     bounds = ca.graph_bounds(ctx["data"], ctx["parents"], DELTA, "cp_fixed")
     return [
         robust_arm(ctx, "per-graph intervals, true graph (oracle)", bounds, **{"assumption holds": True})
     ], {}
+
+
+def group_lagonly(ctx):
+    """The route of F. Madaleno's note on lag-only DYNOTEARS (a lasso per next-state variable, then a
+    threshold; Sec. 4 of the note): the graph from a first batch, per-graph intervals from an independent
+    second batch, delta / 2 each. Here the batches are the first and the second half of the episodes, the
+    estimator is the pipeline's DYNOTEARS without same-step edges with its default penalty and threshold
+    (discovery/dynotears.py; the note's penalty needs a noise scale and a minimum edge strength that these
+    discrete domains do not give), and the intervals are valid at random visit counts. The note's theorem
+    assumes a linear model with independent samples, which these domains do not satisfy: the arm shows the
+    route, not the theorem. Also: the same graph learner with intervals on the same data (no split)."""
+    from scm_to_mdp.discovery import dynotears
+    from scm_to_mdp.selection import bic_best
+
+    data, parents = ctx["data"], ctx["parents"]
+    arms = []
+
+    def graph_of(batch):
+        learned = bic_best.select(dynotears.fit(batch, same_step=False), batch).parents
+        return {v: tuple(x for x in data.inputs if x in learned[v]) for v in data.state_vars}
+
+    def add(name, graph, bounds, seconds):
+        missed = sum(len(set(parents[v]) - set(graph[v])) for v in data.state_vars)
+        extra = sum(len(set(graph[v]) - set(parents[v])) for v in data.state_vars)
+        arms.append(robust_arm(ctx, name, bounds, **{"assumption holds": missed == 0, "missed edges": missed,
+                                                     "extra edges": extra, "discovery seconds": seconds}))  # fmt: skip
+
+    t0 = time.perf_counter()
+    first, second = ca.split_episodes(data, 0.5)
+    graph = graph_of(first)
+    seconds = time.perf_counter() - t0
+    add(
+        "lag-only DYNOTEARS, two batches",
+        graph,
+        ca.graph_bounds(second, graph, DELTA / 2, "time_uniform"),
+        seconds,
+    )
+    t0 = time.perf_counter()
+    graph = graph_of(data)
+    seconds = time.perf_counter() - t0
+    add("lag-only DYNOTEARS, same data", graph, ca.graph_bounds(data, graph, DELTA, "cp_fixed"), seconds)
+    return arms, {}
 
 
 def group_sens(ctx):
@@ -191,10 +284,16 @@ def group_sens(ctx):
 def main(domain: str, n: int, seed: int, group: str):
     ctx = setup(domain, n, seed)
     t0 = time.perf_counter()
-    if group == "spibb":
-        arms, info = group_spibb(ctx, domain)
+    if group in ("spibb", "slvariant"):
+        arms, info = {"spibb": group_spibb, "slvariant": group_slvariant}[group](ctx, domain)
     else:
-        arms, info = {"merged": group_merged, "oracle": group_oracle, "sens": group_sens}[group](ctx)
+        arms, info = {
+            "merged": group_merged,
+            "oracle": group_oracle,
+            "sens": group_sens,
+            "lagonly": group_lagonly,
+            "safe": group_safe,
+        }[group](ctx)
     keys = ("optimum", "logger", "random", "optimum return", "logger return", "random return", "horizon")
     record = {"domain": domain, "transitions": n, "logged": len(ctx["data"].df), "seed": seed, "group": group,
               "arms": arms, **{k: ctx[k] for k in keys}, "states": len(ctx["data"].B),
