@@ -8,6 +8,7 @@ import numpy as np
 
 from scm_to_mdp.assumption_curve import budget as bud
 from scm_to_mdp.assumption_curve.discovery import TargetStructure, Transitions, block_summary, learn_structure
+from scm_to_mdp.assumption_curve.extensions import Extensions
 from scm_to_mdp.assumption_curve.intervals import FactorBank, FactorModel
 from scm_to_mdp.assumption_curve.planner import robust_vi
 
@@ -370,6 +371,7 @@ def assumption_curve(
     optimistic: bool = True,
     most_sets: int = 64,
     max_plans: int | None = None,
+    extensions: Extensions | None = None,
 ) -> CurveResult:
     """Lower bounds on the number of parents of every state variable, edge labels, and robust policies with
     lower bounds on their values for vectors of assumed bounds (k_1, ..., k_n), each valid if every variable
@@ -397,8 +399,15 @@ def assumption_curve(
     max_bound = min(D - 1, 5) if max_bound is None else max_bound
     max_plans = 4 * n_state + 12 if max_plans is None else max_plans
     memo = max(1e6, 0.2 * (total - fixed))  # capped stores: full stores only lower power
-    structures, level, cache = learn_structure(data, max_bound, delta, memo_bytes=memo, pair_bytes=memo)
-    bank = FactorBank(data, structures, level, cache, most_sets)
+    if extensions is None or not extensions.tight_intervals:  # the reference path, untouched
+        structures, level, cache = learn_structure(data, max_bound, delta, memo_bytes=memo, pair_bytes=memo)
+        bank = FactorBank(data, structures, level, cache, most_sets)
+    else:
+        first, _ = extensions.split(delta, D)
+        structures, level, cache = learn_structure(data, max_bound, first, memo_bytes=memo, pair_bytes=memo)
+        bank = FactorBank(
+            data, structures, level, cache, most_sets, tight_level=extensions.tight_level(data, delta)
+        )
     floors = [s.lower_bound for s in structures]
     planner = _Planner(
         data, reward, structures, bank, floors, max_bound, discount, tolerance, optimistic, total - fixed

@@ -184,9 +184,18 @@ class FactorBank:
     assumption, the cell of all inputs. Nested: J_i(k) = ∩ over k' >= k (and no assumption) of I_i(k'): each
     holds on the event when |Pa_i| <= k, so J_i(k) does, and J_i(k) ⊆ J_i(k + 1)."""
 
-    def __init__(self, data, structures, level, cache, most_sets: int = 64, dense_cells: int | None = None):
+    def __init__(
+        self,
+        data,
+        structures,
+        level,
+        cache,
+        most_sets: int = 64,
+        dense_cells: int | None = None,
+        tight_level=None,
+    ):
         self.data, self.structures, self.level, self.cache = data, structures, level, cache
-        self.most_sets = most_sets
+        self.most_sets, self.tight_level, self._tight = most_sets, tight_level, {}
         self.dense_cells = dense_cells if dense_cells is not None else 4 * len(data.inputs) + 4096
         self.max_bound = max(s.blocks and max(s.blocks) or 0 for s in structures)
         self._groups, self._full = {}, {}
@@ -215,11 +224,32 @@ class FactorBank:
             self._groups[(i, k)] = out
         return self._groups[(i, k)]
 
+    def tight_group(self, i, k) -> list[CellTable] | None:
+        """extensions.py, tight_intervals: the tables, at the level of E2, of the kept sets of EVERY size
+        from the lower bound to k (the true set is one of them if |Pa_i| <= k). None if there are more
+        than most_sets: no group then, since a part of the family would not be a valid hull."""
+        if (i, k) not in self._tight:
+            s, sets = self.structures[i], []
+            for size in range(s.lower_bound, k + 1):
+                more = kept_sets(s.blocks.get(size) or [], size, self.most_sets - len(sets))
+                if more is None:
+                    sets = None
+                    break
+                sets += more
+            self._tight[(i, k)] = sets and [
+                cell_table(self.data, i, P, self.tight_level, self.cache, self.dense_cells) for P in sets
+            ]
+        return self._tight[(i, k)] or None
+
     def model(self, kappa, nested: bool = True) -> FactorModel:
         """The factor intervals of the vector kappa (k_i or None per state variable)."""
         out = []
         for i, k in enumerate(kappa):
             ks = [k] if not nested or k is None else list(range(k, self.max_bound + 1))
             factor = [g for kk in ks for g in self.groups(i, kk)]
+            if self.tight_level is not None and k is not None and self.structures[i].lower_bound is not None:
+                tight = self.tight_group(i, k)
+                if tight:
+                    factor.append(tight)
             out.append(factor + [[self.full(i)]])
         return FactorModel(out, tuple(range(self.data.n_state)))

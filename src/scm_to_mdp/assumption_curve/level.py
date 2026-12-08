@@ -61,6 +61,30 @@ class Level:
         )
 
 
+def unspent_share(n_inputs: int) -> float:
+    """The share of delta that `Level` never spends: its first half sums to 1/2 * sum_{s <= D} w_s < 1/2
+    because the weights w_s sum to 1 only over all s = 0, 1, 2, ...; the rest, 1/2 * sum_{s > D} w_s, is
+    free (about 0.026 for D = 10)."""
+    return 0.5 * (1.0 - sum(size_weight(s) for s in range(n_inputs + 1)))
+
+
+class OwnCellsLevel:
+    """The level of the second event E2 (extensions.py): for every target, the intervals of the cells of its
+    TRUE parent set hold, each at budget / (V * cells(Pa)). The true set is unknown but fixed, so the level
+    of a set Q, log(budget / (V * cells(Q))), is fixed before the data, and the failure probabilities summed
+    over the targets, their values and the cells of their own parent sets are at most `budget`. No union
+    over candidate sets (as in invariant causal prediction, Peters, Buhlmann & Meinshausen 2016, Thm 1)."""
+
+    def __init__(self, cards: list[int], target_cards: list[int], budget: float):
+        if not 0 < budget < 1:
+            raise ValueError(f"the budget must be in (0, 1), not {budget}")
+        self.cards, self.delta = list(cards), budget
+        self.n_values = sum(len(target_values(c)) for c in target_cards)
+
+    def log_alpha(self, Q) -> float:
+        return math.log(self.delta) - math.log(self.n_values) - sum(math.log(self.cards[j]) for j in Q)
+
+
 def confidence_interval(successes, visits, log_alpha: float, iterations: int = 50):
     """(lo, hi) for the average success probability of `visits` transitions with `successes` successes, valid
     for every number of transitions at once with probability >= 1 - exp(log_alpha). Ends found by bisection

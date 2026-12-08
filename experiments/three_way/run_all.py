@@ -17,6 +17,13 @@ MAIN = ("SysAdmin 9", "Stock Trading 3x2", "Taxi")
 RUNS = [(d, n, s, g) for d in MAIN for n, seeds in ((1_000, 5), (3_000, 5), (10_000, 5), (30_000, 5), (100_000, 5)) for s in range(seeds)
         for g in ("ours", "schnitzer", "spibb")]  # fmt: skip
 RUNS += [
+    (d, n, s, g)
+    for g in ("plus", "hybrid", "screen", "merged")
+    for d in MAIN
+    for n in (1_000, 3_000, 10_000, 30_000, 100_000)
+    for s in range(5)
+]
+RUNS += [
     (d, 20_000, s, "solvers")
     for d in ("SysAdmin 4", "SysAdmin 5", "Coffee", "Stock Trading 2x2")
     for s in range(5)
@@ -62,7 +69,13 @@ def run(job):
 if __name__ == "__main__":
     OUT.parent.mkdir(parents=True, exist_ok=True)
     todo = [j for j in RUNS if j not in done()]
-    todo.sort(key=lambda j: (j[3] != "ours", -j[1], j[0] != "SysAdmin 9"))  # the slowest first
+    todo.sort(
+        key=lambda j: (
+            j[3] not in ("ours", "plus", "hybrid", "screen", "merged"),
+            -j[1],
+            j[0] != "SysAdmin 9",
+        )
+    )  # the slowest first
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(run, todo))
     print("all done")

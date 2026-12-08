@@ -25,6 +25,7 @@ from scm_to_mdp.assumption_curve.curve import RewardModel, _reduce_reward
 from scm_to_mdp.assumption_curve.discovery import Transitions, block_summary, learn_structure
 from scm_to_mdp.assumption_curve.intervals import FactorBank
 from scm_to_mdp.assumption_curve.planner import robust_vi as recursive_vi
+from scm_to_mdp.assumption_curve.safe_improvement import certify, improve_on_logger
 from scm_to_mdp.compilation import product_bounds
 from scm_to_mdp.core import Dataset, FactorBounds, Graph, Solution
 from scm_to_mdp.scm_learning import nbn_intervals
@@ -88,12 +89,20 @@ class CurveFit:
         return out
 
 
-def fit(data: Dataset, delta: float, max_bound: int | None = None) -> CurveFit:
+def fit(data: Dataset, delta: float, max_bound: int | None = None, extensions=None) -> CurveFit:
+    """extensions: assumption_curve.Extensions (None: the reference method)."""
     transitions = to_transitions(data)
     D = len(transitions.cards)
     max_bound = min(D - 1, 5) if max_bound is None else max_bound
-    structures, level, cache = learn_structure(transitions, max_bound, delta)
-    return CurveFit(data, structures, FactorBank(transitions, structures, level, cache), delta)
+    if extensions is None or not extensions.tight_intervals:
+        structures, level, cache = learn_structure(transitions, max_bound, delta)
+        return CurveFit(data, structures, FactorBank(transitions, structures, level, cache), delta)
+    first, _ = extensions.split(delta, D)
+    structures, level, cache = learn_structure(transitions, max_bound, first)
+    tight = extensions.tight_level(transitions, delta)
+    return CurveFit(
+        data, structures, FactorBank(transitions, structures, level, cache, tight_level=tight), delta
+    )
 
 
 def bounds_at(curve: CurveFit, kappa) -> tuple[FactorBounds, int]:
@@ -216,6 +225,81 @@ def intersect(a: FactorBounds, b: FactorBounds) -> tuple[FactorBounds, int]:
 
 
 # ---- solvers ------------------------------------------------------------------------------------------------
+def certify_policy(bounds: FactorBounds, data: Dataset, solution: Solution, gamma: float) -> np.ndarray:
+    """A lower bound per state on the value of the policy of `solution` under `bounds`."""
+    S, K = bounds.lo.shape[:2]
+    probs = solution.probs if solution.probs is not None else np.eye(K)[np.asarray(solution.pi)]
+    return _recursive(bounds, data, gamma, policy=probs).V
+
+
+def fit_merged(data: Dataset, delta: float, max_bound: int | None = None, level: float = 0.05):
+    """The merged method (2026-12-08). Discovery: the pair tests (event E, budget delta as in the reference)
+    and the pooled test (event E3); a parent set is kept if neither rejects it. Parameters: the reference
+    intervals and the tight ones (event E2). E2 and E3 share the part of delta that E leaves unspent, so
+    everything holds with probability >= 1 - delta. Returns (the fit, the recommended vector of bounds,
+    information per variable). The recommended bounds are an assumption, not a finding."""
+    from scm_to_mdp.assumption_curve.level import OwnCellsLevel, unspent_share
+    from scm_to_mdp.assumption_curve.pooled import pooled_test, recommend
+
+    T = to_transitions(data)
+    D = len(T.cards)
+    K = min(D - 1, 5) if max_bound is None else max_bound
+    spare = delta * unspent_share(D)
+    structures, ref_level, cache = learn_structure(T, K, delta)
+    merged, kappa, info = [], [], []
+    for i, s in enumerate(structures):
+        res = pooled_test(T, i, K, spare / 2 / T.n_state)
+        blocks, lower = {}, None
+        for k in range(K + 1):
+            pair_blocks = s.blocks.get(k) or []
+            sets = [
+                A for A in res["kept"][k]
+                if any(set(P) <= set(A) and set(A) - set(P) <= set(R) for P, R in pair_blocks)
+            ]  # fmt: skip
+            blocks[k] = [(A, ()) for A in sets]
+            if sets and lower is None:
+                lower = k
+        merged.append(dataclasses.replace(s, lower_bound=lower, blocks=blocks))
+        if lower is None:
+            kappa.append(None)
+            info.append({"pair": s.lower_bound, "pooled": res["lower_bound"], "lower": None, "k": None})
+            continue
+        start = max((A for A, _ in blocks[lower]), key=lambda A: res["scores"](A)[0])
+        chosen, steps, untested = recommend(res["scores"], start, K, level)
+        kappa.append(len(chosen))
+        info.append({"pair": s.lower_bound, "pooled": res["lower_bound"], "lower": lower, "k": len(chosen),
+                     "set": [data.inputs[z] for z in chosen], "indices": chosen, "untested": untested})  # fmt: skip
+    tight = OwnCellsLevel(list(T.cards), T.target_cards, spare / 2)
+    bank = FactorBank(T, merged, ref_level, cache, tight_level=tight)
+    return CurveFit(data, merged, bank, delta), tuple(kappa), info
+
+
+def bounds_of_sets(curve: CurveFit, sets) -> tuple[FactorBounds, int]:
+    """FactorBounds under the assumption "the parents of variable i are inside sets[i]" (None: no
+    assumption for that variable): the cells of that set, intersected with the cells of all inputs. Both
+    are covered by the reference event, whatever the sets and however they were chosen."""
+    from scm_to_mdp.assumption_curve.intervals import FactorModel
+
+    data, bank = curve.data, curve.bank
+    groups = [
+        ([[bank._table(i, tuple(Q))]] if Q is not None else []) + [[bank.full(i)]] for i, Q in enumerate(sets)
+    ]
+    S, K, n, C = len(data.B), len(data.actions), len(data.state_vars), max(data.state_cards)
+    factors, empty = FactorModel(groups, tuple(range(n))).at(curve.rows())
+    lo, hi = np.zeros((S * K, n, C)), np.zeros((S * K, n, C))
+    for i, (a, b) in enumerate(factors):
+        lo[:, i, : a.shape[1]], hi[:, i, : b.shape[1]] = a, b
+    return FactorBounds(
+        lo.reshape(S, K, n, C), hi.reshape(S, K, n, C), data.state_cards, data.B, data.reward, info={}
+    ), int(sum(empty))
+
+
+def solve_from_logger(bounds: FactorBounds, data: Dataset, logger, gamma: float, rounds: int = 8) -> Solution:
+    """A policy never worse than the known logging policy `logger` [S, K] (when the bounds hold), and a
+    lower bound on its value."""
+    return _recursive(bounds, data, gamma, logger=logger, rounds=rounds)
+
+
 def solve(bounds: FactorBounds, data: Dataset, solver: str, gamma: float) -> Solution:
     """A robust policy and a lower bound on its value (Solution.V) with one of SOLVERS."""
     if solver == "box":
@@ -229,7 +313,11 @@ def solve(bounds: FactorBounds, data: Dataset, solver: str, gamma: float) -> Sol
     raise ValueError(f"solver must be one of {SOLVERS}")
 
 
-def _recursive(bounds: FactorBounds, data: Dataset, gamma: float) -> Solution:
+def _recursive(
+    bounds: FactorBounds, data: Dataset, gamma: float, logger=None, rounds: int = 8, policy=None
+) -> Solution:
+    """logger None: the robust policy. logger [S, K]: the policy that improves on that known logging policy
+    wherever the intervals certify it (assumption_curve/safe_improvement.py)."""
     S, K, n, _ = bounds.lo.shape
     cards = list(bounds.cards)
     reward = to_reward(data)
@@ -251,6 +339,13 @@ def _recursive(bounds: FactorBounds, data: Dataset, gamma: float) -> Solution:
             len(block), K
         )
 
-    out = recursive_vi(S, K, cards, intervals_of, reward_of, lambda V: np.minimum(leaf0 + gamma * V, leaf1), gamma,
-                       tolerance=1e-6)  # fmt: skip
+    def leaf_of(V):
+        return np.minimum(leaf0 + gamma * V, leaf1)
+
+    if policy is not None:  # the certificate of a given policy [S, K] under these bounds
+        return Solution(certify(policy, cards, intervals_of, reward_of, leaf_of, gamma), policy.argmax(1))
+    if logger is not None:
+        out = improve_on_logger(logger, cards, intervals_of, reward_of, leaf_of, gamma, rounds=rounds)
+        return Solution(out["bound"], out["probs"].argmax(1), probs=out["probs"], iterations=out["rounds"])
+    out = recursive_vi(S, K, cards, intervals_of, reward_of, leaf_of, gamma, tolerance=1e-6)
     return Solution(out["bound"], out["policy"], iterations=out["iterations"])

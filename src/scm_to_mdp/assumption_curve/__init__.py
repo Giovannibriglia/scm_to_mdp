@@ -6,5 +6,14 @@ parent sets per k), intervals (per-factor intervals, coarse hulls), planner (rob
 
 from scm_to_mdp.assumption_curve.curve import CurveResult, RewardModel, ValuePoint, assumption_curve
 from scm_to_mdp.assumption_curve.discovery import Transitions, learn_structure
+from scm_to_mdp.assumption_curve.extensions import Extensions
 
-__all__ = ["CurveResult", "RewardModel", "Transitions", "ValuePoint", "assumption_curve", "learn_structure"]
+__all__ = [
+    "CurveResult",
+    "Extensions",
+    "RewardModel",
+    "Transitions",
+    "ValuePoint",
+    "assumption_curve",
+    "learn_structure",
+]
