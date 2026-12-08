@@ -232,23 +232,47 @@ def certify_policy(bounds: FactorBounds, data: Dataset, solution: Solution, gamm
     return _recursive(bounds, data, gamma, policy=probs).V
 
 
-def fit_merged(data: Dataset, delta: float, max_bound: int | None = None, level: float = 0.05):
+def fit_merged(
+    data: Dataset,
+    delta: float,
+    max_bound: int | None = None,
+    level: float = 0.05,
+    pair: bool = True,
+    pooled: bool = True,
+    tight: bool = True,
+    pair_result=None,
+):
     """The merged method (2026-12-08). Discovery: the pair tests (event E, budget delta as in the reference)
     and the pooled test (event E3); a parent set is kept if neither rejects it. Parameters: the reference
     intervals and the tight ones (event E2). E2 and E3 share the part of delta that E leaves unspent, so
     everything holds with probability >= 1 - delta. Returns (the fit, the recommended vector of bounds,
-    information per variable). The recommended bounds are an assumption, not a finding."""
-    from scm_to_mdp.assumption_curve.level import OwnCellsLevel, unspent_share
-    from scm_to_mdp.assumption_curve.pooled import pooled_test, recommend
+    information per variable). The recommended bounds are an assumption, not a finding.
+    Ablations: pair=False drops the pair tests, pooled=False the pooled test, tight=False the tight
+    intervals; the budgets stay the same, so an ablation never gains budget."""
+    import itertools
+
+    from scm_to_mdp.assumption_curve.discovery import TargetStructure
+    from scm_to_mdp.assumption_curve.level import IntervalCache, Level, OwnCellsLevel, unspent_share
+    from scm_to_mdp.assumption_curve.pooled import SetScores, pooled_test, recommend
 
     T = to_transitions(data)
     D = len(T.cards)
     K = min(D - 1, 5) if max_bound is None else max_bound
     spare = delta * unspent_share(D)
-    structures, ref_level, cache = learn_structure(T, K, delta)
+    if pair:  # pair_result: (structures, level, cache) of an earlier call on the same data, K and delta
+        pair_result = pair_result or learn_structure(T, K, delta)
+        structures, ref_level, cache = pair_result
+    else:  # no pair test: every set is kept by it
+        ref_level, cache = Level(list(T.cards), T.target_cards, delta), IntervalCache()
+        everything = {k: [((), tuple(range(D)))] for k in range(K + 1)}
+        structures = [TargetStructure(0, everything, (), {}) for _ in range(T.n_state)]
     merged, kappa, info = [], [], []
     for i, s in enumerate(structures):
-        res = pooled_test(T, i, K, spare / 2 / T.n_state)
+        if pooled:
+            res = pooled_test(T, i, K, spare / 2 / T.n_state)
+        else:  # no pooled test: every set is kept by it (the scores still serve the recommended bound)
+            every = {k: list(itertools.combinations(range(D), k)) for k in range(K + 1)}
+            res = {"kept": every, "scores": SetScores(T, i), "lower_bound": 0}
         blocks, lower = {}, None
         for k in range(K + 1):
             pair_blocks = s.blocks.get(k) or []
@@ -269,9 +293,11 @@ def fit_merged(data: Dataset, delta: float, max_bound: int | None = None, level:
         kappa.append(len(chosen))
         info.append({"pair": s.lower_bound, "pooled": res["lower_bound"], "lower": lower, "k": len(chosen),
                      "set": [data.inputs[z] for z in chosen], "indices": chosen, "untested": untested})  # fmt: skip
-    tight = OwnCellsLevel(list(T.cards), T.target_cards, spare / 2)
-    bank = FactorBank(T, merged, ref_level, cache, tight_level=tight)
-    return CurveFit(data, merged, bank, delta), tuple(kappa), info
+    tight_level = OwnCellsLevel(list(T.cards), T.target_cards, spare / 2) if tight else None
+    bank = FactorBank(T, merged, ref_level, cache, tight_level=tight_level)
+    fit_result = CurveFit(data, merged, bank, delta)
+    fit_result.pair_result = pair_result  # reusable by an ablation on the same data
+    return fit_result, tuple(kappa), info
 
 
 def bounds_of_sets(curve: CurveFit, sets) -> tuple[FactorBounds, int]:

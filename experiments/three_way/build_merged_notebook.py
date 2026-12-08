@@ -33,7 +33,7 @@ md(r"""
 
 All certified statements hold together with probability at least $1-\delta$ ($\delta = 0.05$): $E_2$ and $E_3$ only use the part of $\delta$ that the reference event leaves unspent. A bound "at most $k$ parents" cannot be certified from data by any method (Lu, Neykov & Liu 2017), so the certificate of the policy is conditional on the recommended bounds; the notebook reports how often they were true.
 
-**Main results** (75 runs of the merged method; 545 runs in all, none failed).
+**Main results** (75 runs of the merged method, rerun after the code review of 2026-12-08 with identical results; 545 runs in all, none failed).
 
 - **Policy.** From 3,000 transitions the merged method is within a few points of the oracle that is given the true graph on SysAdmin 9 and Stock Trading, and it is ahead of Simão & Spaan's method in 14 of 15 cells (the exception: SysAdmin 9 with 1,000 transitions).
 - **Certificate.** The certified value was at most the true value in 74 of 75 runs. The recommended bounds were true in 50 of 75 runs: in every SysAdmin 9 and Stock Trading run from 3,000 transitions on, and in few Taxi runs.
@@ -286,6 +286,36 @@ md(r"""
 | **Not claimed** | that the recommended bounds are true: no method can certify that. That it dominates Simão & Spaan's method under their own protocol: not run yet. |
 
 Also built and tested, not part of this comparison: a policy that is never worse than a known logger in any state (`assumption_curve/safe_improvement.py`). In our runs it was never below the logger and almost never moved away from it.
+""")
+
+md(r"""
+## 7. The guarantee, stated in full
+
+Audited against the code on 2026-12-08 (statistics, planner and an independent code review; one defect found and fixed: a bound above the largest tested size is now refused).
+
+**Assumptions.**
+
+- **(A1) Data.** For every time $t$ and variable $i$: $P(X'_{t,i} = v \mid \text{past}, X_t) = p_i(v \mid X_{t,\mathrm{Pa}_i})$. So the dynamics are Markov and time-homogeneous, and the logging policy (and the episode resets) see nothing that predicts $X'_t$ beyond $X_t$; the logger may otherwise depend on the whole past.
+- **(A2) Parents.** $\mathrm{Pa}_i$ is a fixed set of inputs of minimum size on which $p_i$ depends (unique when $p_i$ is defined on the whole declared product domain). No faithfulness and no minimum effect are assumed.
+- **(A3) Fixed before the data.** The declared finite domains, $\delta$, the largest tested size $K \le D-1$, the 60 values of $\lambda$, the weights of the union bound and of the pooled test.
+- **(A4) For the policy only.** The next-state variables are independent given $(s, a)$; the reward is known.
+
+**Theorem.** Under (A1)–(A3), three events $E$, $E_2$, $E_3$ hold together with probability at least $1-\delta$, at every number of transitions at once. On them:
+
+1. **Lower bounds.** For every variable, $L_i \le |\mathrm{Pa}_i|$ (and if every size up to $K$ is refuted, $|\mathrm{Pa}_i| > K$).
+2. **Every vector of bounds.** Under (A4), for every vector $\kappa = (k_i)$ with $k_i \in \{L_i, \dots, K\}$ or "no assumption", chosen in any way, including from the same data: if $|\mathrm{Pa}_i| \le k_i$ for every $i$ with a bound, then every true transition probability lies in its interval, and $V^{\pi_\kappa}(s) \ge V_\kappa(s)$ in every state $s$.
+3. **Named sets.** On $E$ alone: for every choice of sets $(Q_i)$, if $\mathrm{Pa}_i \subseteq Q_i$ for every $i$, the intervals of the cells of $Q_i$ contain the truth.
+
+The statement is conditional: it does **not** say that the recommended bounds are true, and $P(V^{\pi} \ge V) \ge 1 - \delta$ without the condition would be false.
+
+**Why it holds, in four lines.**
+
+- $E$: one time-uniform interval per cell of every set of inputs, with a union bound fixed before the data (Ville's inequality; Howard et al. 2021; Langford 2005). On $E$ the pair test never rejects a set that contains the parents.
+- $E_3$: for a set $A \supseteq \mathrm{Pa}_i$ the best fit of $A$ is at least the true likelihood, so the pooled statistic is below one nonnegative supermartingale that starts at 1, for all such $A$ at once (the running-likelihood-ratio test of Wasserman, Ramdas & Balakrishnan 2020, Thm 9, with a mixture numerator; the extension from independent data to adaptive loggers, through the conditional likelihood, is ours).
+- $E_2$: the intervals of the cells of the true parent set at a level that counts those cells only; the true set is fixed, so no union over candidate sets is needed, and on $E \cap E_3$ it is one of the kept sets, so a hull over the kept sets contains the truth (the argument of invariant causal prediction, Peters, Bühlmann & Meinshausen 2016, Thm 1).
+- The events do not depend on $\kappa$, and on them "assumption ⇒ certificate" holds for every $\kappa$; the planner returns a lower bound on the value of its policy over the product of the factor intervals (the recursive bound of Mathiesen's thesis, Lemma 9.1; the stopping rule is a contraction argument).
+
+**Budget.** $E$ spends $\delta\,(\tfrac12\sum_{s \le D} w_s + \tfrac12) < \delta$; $E_2$ and $E_3$ share the rest equally.
 """)
 
 nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},

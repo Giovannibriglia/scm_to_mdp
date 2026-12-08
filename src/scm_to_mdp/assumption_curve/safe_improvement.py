@@ -46,7 +46,8 @@ def evaluate(probs, cards, per_block, rewards, leaf_of, discount, maximise, tole
         if step < tolerance:
             break
     sign = -1.0 if maximise else 1.0
-    bound = V - sign * discount / (1 - discount) * step
+    margin = 1e-9 * (1.0 + float(np.abs(V).max()))  # rounding of the last sweep, on the safe side
+    bound = V - sign * (discount / (1 - discount) * step + margin)
     return bound, _action_values(leaf_of(bound), cards, per_block, rewards, S, K, None, maximise)
 
 

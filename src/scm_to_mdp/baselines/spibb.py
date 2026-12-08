@@ -118,20 +118,27 @@ def flat_model(dataset: Dataset, m: int = 100, behaviour: str = "mle") -> SpibbM
     return SpibbModel(P, n < m, baseline_policy(dataset, behaviour), dataset.reward)
 
 
-def _l1_diameter(points: np.ndarray) -> np.ndarray:
+def _l1_diameter(points: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
     """points [J, S, c] -> [S] max over pairs j, k of ||p_j - p_k||_1, exactly, through the sign
-    vectors: ||x||_1 = max over sigma in {-1, 1}^c of sigma . x."""
+    vectors: ||x||_1 = max over sigma in {-1, 1}^c of sigma . x. mask [J, S]: only the points with a
+    True entry count (0 where fewer than one does)."""
     c = points.shape[-1]
     best = np.zeros(points.shape[1])
     for signs in itertools.product((-1.0, 1.0), repeat=c - 1):  # sigma and -sigma give the same value
         proj = points @ np.array((1.0, *signs))
-        best = np.maximum(best, proj.max(0) - proj.min(0))
+        if mask is None:
+            best = np.maximum(best, proj.max(0) - proj.min(0))
+        else:
+            spread = np.where(mask, proj, -np.inf).max(0) - np.where(mask, proj, np.inf).min(0)
+            best = np.maximum(best, np.where(mask.any(0), spread, 0.0))
     return best
 
 
-def sl_factor(states, rows, values, cards, card, d, m, eps):
+def sl_factor(states, rows, values, cards, card, d, m, eps, observed_only: bool = False):
     """The SL subalgorithm for one (X_i, a): states [S, n] every state, rows [N, n] the states of the
-    transitions with action a, values [N] their next value of X_i. Returns (P [S, card], known [S])."""
+    transitions with action a, values [N] their next value of X_i. Returns (P [S, card], known [S]).
+    observed_only: conditions (4) and (5) use only the configurations "that have been observed at least
+    once" (Simao & Spaan, Sec. 5.2, p. 3458); the default asks for m visits of every configuration."""
     n_vars, S = states.shape[1], len(states)
     cands = list(itertools.combinations(range(n_vars), min(d, n_vars)))
 
@@ -155,6 +162,12 @@ def sl_factor(states, rows, values, cards, card, d, m, eps):
         others = [pair[min(i, j), max(i, j)] for j in range(len(cands)) if j != i]
         n = np.stack([o[0] for o in others])  # [C - 1, S]
         p = np.stack([o[1] for o in others])  # [C - 1, S, card]
+        if observed_only:
+            seen = n > 0
+            accept = ((n >= m) | ~seen).all(0) & seen.any(0) & (_l1_diameter(p, seen) <= eps) & ~known
+            first = seen.argmax(0)  # an observed configuration's estimate
+            P[accept], known[accept] = p[first[accept], np.flatnonzero(accept)], True
+            continue
         accept = (n >= m).all(0) & (_l1_diameter(p) <= eps) & ~known  # Eqs. 4 and 5
         P[accept], known[accept] = p[0][accept], True
         if known.all():
@@ -163,7 +176,12 @@ def sl_factor(states, rows, values, cards, card, d, m, eps):
 
 
 def sl_model(
-    dataset: Dataset, d: int = 3, m: int = 10, eps: float = 0.2, behaviour: str = "mle"
+    dataset: Dataset,
+    d: int = 3,
+    m: int = 10,
+    eps: float = 0.2,
+    behaviour: str = "mle",
+    observed_only: bool = False,
 ) -> SpibbModel:
     """Simao & Spaan's Structure Learning Pi_b-SPIBB model (Alg. 3, lines 1-14)."""
     s, k, s_next = _indices(dataset)
@@ -175,7 +193,7 @@ def sl_model(
         mine = k == a
         rows, nxt = B[s[mine]], B[s_next[mine]]
         for i in range(n):
-            p, ok = sl_factor(B, rows, nxt[:, i], cards, cards[i], d, m, eps)
+            p, ok = sl_factor(B, rows, nxt[:, i], cards, cards[i], d, m, eps, observed_only)
             factors[:, a, i, : cards[i]] = p
             known[:, a] &= ok
     P = np.ones((S, K, S))

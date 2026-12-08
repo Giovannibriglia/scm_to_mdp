@@ -73,7 +73,11 @@ def compress(factors: list[tuple], m: int) -> tuple[np.ndarray, np.ndarray]:
     unique row [m])."""
     if not factors:
         return np.zeros((1, 0)), np.zeros(m, np.int64)
-    key = np.concatenate([np.concatenate([lo, hi], axis=1) for lo, hi in factors], axis=1)
+    key = np.concatenate(
+        [np.concatenate([np.clip(lo, 0.0, 1.0), np.clip(hi, 0.0, 1.0)], axis=1) for lo, hi in factors], axis=1
+    )  # inside [0, 1]: the backup is then monotone and a contraction (mathiesen_claude, 2026-12-08)
+    if not np.isfinite(key).all():
+        raise ValueError("an interval end is not finite")
     unique, back = np.unique(key, axis=0, return_inverse=True)
     return unique, np.ravel(back)
 
@@ -153,8 +157,9 @@ def robust_vi(
         if step < tolerance:
             break
     sign = -1.0 if maximise else 1.0
+    margin = 1e-9 * (1.0 + float(np.abs(V).max()))  # rounding of the last sweep, kept on the safe side
     return {
-        "bound": V - sign * discount / (1 - discount) * step,
+        "bound": V - sign * (discount / (1 - discount) * step + margin),
         "policy": policy,
         "iterations": iteration,
         "empty": bad,
