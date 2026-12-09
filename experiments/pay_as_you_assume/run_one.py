@@ -227,6 +227,7 @@ def main(domain: str, n: int, seed: int, group: str):
     else:
         arms, info = {
             "merged": group_merged,
+            "ours": lambda ctx: group_merged(ctx, ablations=False),
             "oracle": group_oracle,
             "sens": group_sens,
             "lagonly": group_lagonly,

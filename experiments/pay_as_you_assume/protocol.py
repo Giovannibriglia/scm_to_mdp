@@ -15,7 +15,13 @@ import time
 
 import numpy as np
 
+from scm_to_mdp.envs.chemistry import Chemistry
+from scm_to_mdp.envs.coffee import Coffee
+from scm_to_mdp.envs.drone import Drone
+from scm_to_mdp.envs.frozen_lake import FrozenLake
+from scm_to_mdp.envs.sepsis import Sepsis
 from scm_to_mdp.envs.stock_trading import StockTrading
+from scm_to_mdp.envs.synthetic import TableFMDP
 from scm_to_mdp.envs.sysadmin import SysAdmin
 from scm_to_mdp.envs.taxi import Taxi
 from scm_to_mdp.solving import recursive_robust_vi, value_iteration
@@ -28,6 +34,30 @@ DOMAINS = {
     "Taxi": (lambda: Taxi("deterministic", 0), 200, 20, 0.01, 10),
 }
 TAU = {"SysAdmin 9": 3.0, "Stock Trading 3x2": 2.0, "Taxi": 2.0}  # the temperature of the logging policy
+MAIN = tuple(DOMAINS)  # Simao & Spaan's three domains
+
+# The further domains (ours; none has a hidden variable, so the next values are independent given the
+# inputs). Same tuple; SL-SPIBB's parameters are SysAdmin's. Their logging policy is half the softmax at
+# tau = 2 and half uniform (UNIFORM_SHARE), so that every action is logged in domains with many actions.
+VITALS = ("hr", "sysbp", "o2")
+VITALS = ("hr", "sysbp", "o2")
+EXTRA = {
+    "Coffee + snack": (lambda: Coffee("coffee+snack", 0), 40),
+    "Chemistry 6": (lambda: Chemistry(1.0, 0, n_objects=6, n_colours=3, max_parents=2), 40),
+    "Sepsis 3": (lambda: Sepsis("custom", 0, vitals=VITALS, diabetes=True, hide_diabetes=False), 40),
+    "Frozen Lake 4x4, 2 agents": (lambda: FrozenLake("4x4", 2, 0, slippery=True, axes="independent"), 100),
+    "Drone 3x3, 2 drones": (lambda: Drone(3, 2, 0), 100),
+    "Random FMDP 0": (lambda: TableFMDP.random(seed=0), 40),
+    "Random FMDP 1": (lambda: TableFMDP.random(seed=1), 40),
+    "Random FMDP 2": (lambda: TableFMDP.random(seed=2), 40),
+    "Distractors 0": (lambda: TableFMDP.distractors(0), 40),
+    "Distractors 2": (lambda: TableFMDP.distractors(2), 40),
+    "Distractors 4": (lambda: TableFMDP.distractors(4), 40),
+    "Hard cases": (lambda: TableFMDP.hard(), 40),
+}  # fmt: skip
+DOMAINS |= {name: (make, horizon, 10, 0.2, 100) for name, (make, horizon) in EXTRA.items()}
+TAU |= dict.fromkeys(EXTRA, 2.0)
+UNIFORM_SHARE = dict.fromkeys(MAIN, 0.0) | dict.fromkeys(EXTRA, 0.5)
 
 
 def horizon_value(P, reward, policy, horizon: int) -> np.ndarray:
@@ -54,6 +84,8 @@ def setup(domain: str, n: int, seed: int):
     Q = meta.reward.R + P @ meta.reward.backup(best.V, GAMMA)
     logits = (Q - Q.max(axis=1, keepdims=True)) / TAU[domain]
     pi_b = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
+    share = UNIFORM_SHARE[domain]
+    pi_b = (1 - share) * pi_b + share / pi_b.shape[1]
     table = np.zeros((len(meta.B), env.n_actions))
     table[:, env_actions] = pi_b
     env.rng = np.random.default_rng(seed)
