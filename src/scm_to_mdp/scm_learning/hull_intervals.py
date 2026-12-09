@@ -195,15 +195,27 @@ class FactorBank:
         most_sets: int = 64,
         dense_cells: int | None = None,
         tight_level=None,
+        lp_rows: bool = False,
     ):
         self.data, self.structures, self.level, self.cache = data, structures, level, cache
         self.most_sets, self.tight_level, self._tight = most_sets, tight_level, {}
+        self.lp_rows, self._lp_cells = lp_rows, {}
         self.dense_cells = dense_cells if dense_cells is not None else 4 * len(data.inputs) + 4096
         self.max_bound = max(s.blocks and max(s.blocks) or 0 for s in structures)
         self._groups, self._full = {}, {}
 
     def _table(self, i, Q) -> CellTable:
         return cell_table(self.data, i, Q, self.level, self.cache, self.dense_cells)
+
+    def _kept_table(self, i, P) -> CellTable:
+        """The table of a kept set; with lp_rows, intersected with the row intervals of its linear program
+        (discovery/lp_rule.tighten: same event, valid when the parents are inside the set)."""
+        table = self._table(i, P)
+        if not self.lp_rows:
+            return table
+        from scm_to_mdp.discovery.lp_rule import tighten
+
+        return tighten(self.data, i, table, self.level, self.cache, memo=self._lp_cells)
 
     def full(self, i) -> CellTable:
         if i not in self._full:
@@ -222,7 +234,7 @@ class FactorBank:
             union = sorted({z for P, A in s.blocks[k] for z in (*P, *(A if k > len(P) else ()))})
             out = [[self._table(i, union)]]
             if sets is not None:
-                out.insert(0, [self._table(i, P) for P in sets])
+                out.insert(0, [self._kept_table(i, P) for P in sets])
             self._groups[(i, k)] = out
         return self._groups[(i, k)]
 
@@ -272,9 +284,10 @@ def kappa_label(kappa) -> str:
 class HullIntervals:
     """The interval tables of one discovery (discovery/certified_parents.CertifiedParents), shared by every
     vector of bounds. tight: also the second intervals (event E2, at half of the budget that the pair
-    rule's level leaves unspent)."""
+    rule's level leaves unspent). lp_rows: also the row intervals of the linear program of every kept set
+    (slower; never wider)."""
 
-    def __init__(self, structure, tight: bool = True, most_sets: int = 64):
+    def __init__(self, structure, tight: bool = True, most_sets: int = 64, lp_rows: bool = False):
         from scm_to_mdp.scm_learning.confidence_sequence import OwnCellsLevel, unspent_share
 
         T = structure.transitions
@@ -282,7 +295,13 @@ class HullIntervals:
         tight_level = OwnCellsLevel(list(T.cards), T.target_cards, spare / 2) if tight else None
         self.structure, self.tight = structure, tight
         self.bank = FactorBank(
-            T, structure.structures, structure.level, structure.cache, most_sets, tight_level=tight_level
+            T,
+            structure.structures,
+            structure.level,
+            structure.cache,
+            most_sets,
+            tight_level=tight_level,
+            lp_rows=lp_rows,
         )
 
     def rows(self) -> np.ndarray:
@@ -341,7 +360,14 @@ class LazyBounds:
     info: dict = field(default_factory=dict)
 
 
-def learn(data, structure, kappa="default", tight: bool = True, memory_budget_bytes: int | None = None):
+def learn(
+    data,
+    structure,
+    kappa="default",
+    tight: bool = True,
+    memory_budget_bytes: int | None = None,
+    lp_rows: bool = False,
+):
     """Step S4 of the certified learner: the factored interval MDP under the vector of bounds kappa.
     kappa: "default" (the default bounds of discovery: an assumption), "none" (no assumption on any
     variable: valid with no condition, usually wide), an integer (that bound for every variable, raised to
@@ -364,7 +390,7 @@ def learn(data, structure, kappa="default", tight: bool = True, memory_budget_by
     for i, (k, f) in enumerate(zip(kappa, floors, strict=True)):
         if k is not None and (f is None or k < f):
             raise ValueError(f"variable {i}: at most {k} parents is refuted by the data (L = {f})")
-    intervals = HullIntervals(structure, tight)
+    intervals = HullIntervals(structure, tight, lp_rows=lp_rows)
     if memory_budget_bytes is not None:
         info = {"kappa": kappa_label(kappa), "memory_budget_bytes": int(memory_budget_bytes)}
         return LazyBounds(intervals, kappa, int(memory_budget_bytes), data.reward, info)

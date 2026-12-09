@@ -60,3 +60,36 @@ def test_a_set_that_contains_the_parents_is_never_rejected_and_the_rule_only_rej
                 assert b <= a
                 if k >= len(pa):
                     assert all(A in b for A in itertools.combinations(range(D), k) if pa <= set(A))
+
+
+def test_row_intervals_are_the_exact_extremes_and_contain_every_solution():
+    from scipy.optimize import linprog
+
+    from scm_to_mdp.discovery.lp_rule import row_intervals
+
+    rng = np.random.default_rng(2)
+    for _ in range(30):
+        m, B = int(rng.integers(1, 6)), int(rng.integers(1, 10))
+        theta = rng.random(m)
+        omega = rng.dirichlet(np.ones(m) * 0.5, size=B)
+        mean = omega @ theta
+        lo, hi = np.clip(mean - rng.random(B) * 0.1, 0, 1), np.clip(mean + rng.random(B) * 0.1, 0, 1)
+        low, high = row_intervals(omega, lo, hi)
+        assert (low <= theta).all() and (theta <= high).all()
+        A, b = np.vstack([omega, -omega]), np.concatenate([hi, -lo])
+        for u in range(m):
+            c = np.zeros(m)
+            c[u] = 1
+            exact_low = linprog(c, A_ub=A, b_ub=b, bounds=(0, 1), method="highs").fun
+            exact_high = -linprog(-c, A_ub=A, b_ub=b, bounds=(0, 1), method="highs").fun
+            assert low[u] <= exact_low + 1e-12 and high[u] >= exact_high - 1e-12  # never tighter than exact
+            assert exact_low - low[u] < 1e-6 and high[u] - exact_high < 1e-6  # and not looser
+
+
+def test_row_intervals_of_an_infeasible_system_cross():
+    from scm_to_mdp.discovery.lp_rule import row_intervals
+
+    low, high = row_intervals(np.array([[0.5, 0.5], [0.2, 0.8]]), np.array([0.25, 0.0]), np.array([1.0, 0.0]))
+    assert (low > high).any() or (
+        (low == 0) & (high == 1)
+    ).all()  # a cross is a proof; a failed solve keeps [0, 1]

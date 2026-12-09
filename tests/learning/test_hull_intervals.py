@@ -127,3 +127,14 @@ def test_graph_intervals_contain_the_truth_on_the_true_graph(interval):
     env, truth, data, _, _ = sysadmin(3, 6_000, 0)
     parents = {v: tuple(x for x in data.inputs if x in truth.true_parents[v]) for v in data.state_vars}
     assert _inside(graph_intervals.learn(data, parents, 0.05, interval), _truth(env, truth, data))
+
+
+@pytest.mark.parametrize("n, seed", [(2_000, 0), (10_000, 1)])
+def test_lp_row_intervals_contain_the_truth_and_only_shrink(n, seed):
+    env, truth, data, _, parents = sysadmin(3, n, seed)
+    structure = certified_parents.fit(data, 0.05, max_bound=3)
+    kappa = tuple(len(pa) for pa in parents)
+    plain, _ = HullIntervals(structure).bounds(kappa)
+    tighter, empty = HullIntervals(structure, lp_rows=True).bounds(kappa)
+    assert empty == 0 and _inside(tighter, _truth(env, truth, data))
+    assert (tighter.lo >= plain.lo - 1e-12).all() and (tighter.hi <= plain.hi + 1e-12).all()

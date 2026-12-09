@@ -23,12 +23,22 @@ multipliers of the box eliminated). The best certificate is itself a linear prog
 sum(p + q) <= 1); its solution is then re-evaluated in plain arithmetic and the set is rejected only if F
 exceeds a margin. The pair rule is the certificate with p = one cell, q = another (F = lo_b - hi_b' - TV).
 
+Row intervals. If the parents are inside Z, the true row of cell u is theta_u of a solution, so
+[min theta_u, max theta_u] over the solutions contains it: two more linear programs per cell. They are made
+safe in the same way: for any p, q >= 0, weak duality gives
+
+    theta_u >= sum_b p_b lo_b - sum_b q_b hi_b + sum_v min(0, (e_u - c)_v),
+
+and the mirror bound from above (Boyd & Vandenberghe 2004, Sec. 5.5.1: a dual feasible point certifies a
+bound however it was found). The solver only proposes p and q; the bound is recomputed directly.
+
 The cells used for a set Z (any choice is valid; this one is cheap and covers the pair rule's refinements):
 every set of at most `small` inputs, Z plus one input, and Z with one input swapped for another.
 """
 
 import itertools
 
+import highspy
 import numpy as np
 from scipy import sparse
 from scipy.optimize import linprog
@@ -101,8 +111,8 @@ def constraint_sets(Z: tuple, D: int, small: int = 2) -> list:
     return sorted(sets, key=lambda Q: (len(Q), Q))
 
 
-def rejects(cells: _Cells, Z: tuple, D: int, small: int = 2) -> bool:
-    """Does the linear program of Z (one target value) have a checked certificate of infeasibility?"""
+def system(cells: _Cells, Z: tuple, D: int, small: int = 2):
+    """(omega [B, m] sparse, lo [B], hi [B]) of the program of Z: its informative cells; None if none."""
     z_cell, _, _ = cells.of(tuple(Z))
     m = int(z_cell.max()) + 1
     rows, lows, highs = [], [], []
@@ -118,8 +128,99 @@ def rejects(cells: _Cells, Z: tuple, D: int, small: int = 2) -> bool:
         lows.append(lo[informative])
         highs.append(hi[informative])
     if not rows:
-        return False
-    return best_certificate(sparse.vstack(rows), np.concatenate(lows), np.concatenate(highs)) > MARGIN
+        return None
+    return sparse.vstack(rows, format="csr"), np.concatenate(lows), np.concatenate(highs)
+
+
+def rejects(cells: _Cells, Z: tuple, D: int, small: int = 2) -> bool:
+    """Does the linear program of Z (one target value) have a checked certificate of infeasibility?"""
+    program = system(cells, Z, D, small)
+    return program is not None and best_certificate(*program) > MARGIN
+
+
+def certified_bound(omega, lo: np.ndarray, hi: np.ndarray, u: int, sign: int, dual: np.ndarray) -> float:
+    """A checked lower bound on sign * theta_u from the row duals of a solver, read in both sign
+    conventions (either is valid: any nonnegative multipliers certify)."""
+    best = -np.inf
+    for p, q in (
+        (np.maximum(dual, 0.0), np.maximum(-dual, 0.0)),
+        (np.maximum(-dual, 0.0), np.maximum(dual, 0.0)),
+    ):
+        rest = -np.asarray(omega.T @ (p - q)).ravel()
+        rest[u] += sign
+        best = max(best, float(p @ lo - q @ hi + np.minimum(rest, 0.0).sum()))
+    return best
+
+
+def row_intervals(omega, lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Checked [min theta_u, max theta_u] for every u over the solutions of lo <= omega theta <= hi,
+    0 <= theta <= 1. One model, re-solved from the last basis for each cell and direction. A cell whose
+    solve fails keeps [0, 1]; low > high for some cell proves that there is no solution."""
+    omega = sparse.csc_matrix(omega)
+    B, m = omega.shape
+    lp = highspy.HighsLp()
+    lp.num_col_, lp.num_row_ = m, B
+    lp.col_cost_, lp.col_lower_, lp.col_upper_ = np.zeros(m), np.zeros(m), np.ones(m)
+    lp.row_lower_, lp.row_upper_ = np.asarray(lo, float), np.asarray(hi, float)
+    lp.a_matrix_.format_ = highspy.MatrixFormat.kColwise
+    lp.a_matrix_.start_, lp.a_matrix_.index_, lp.a_matrix_.value_ = omega.indptr, omega.indices, omega.data
+    solver = highspy.Highs()
+    solver.setOptionValue("output_flag", False)
+    for option, value in (("presolve", "off"), ("solver", "simplex"), ("threads", 1)):
+        solver.setOptionValue(option, value)  # re-solves start from the last basis: about 100 times faster
+    solver.passModel(lp)
+    low, high = np.zeros(m), np.ones(m)
+    rows = omega.tocsr()
+    for u in range(m):
+        for sign in (1, -1):
+            solver.changeColCost(u, float(sign))
+            solver.run()
+            if solver.getModelStatus() == highspy.HighsModelStatus.kOptimal:
+                dual = np.asarray(solver.getSolution().row_dual, float)
+                bound = certified_bound(rows, lo, hi, u, sign, dual) - MARGIN
+                if sign == 1:
+                    low[u] = max(low[u], bound)
+                else:
+                    high[u] = min(high[u], -bound)
+        solver.changeColCost(u, 0.0)
+    return low, high
+
+
+def tighten(data: Transitions, i: int, table, level: Level, cache: IntervalCache, small: int = 2,
+            most_cells: int = 256, memo: dict | None = None):  # fmt: skip
+    """The table of a kept set (scm_learning/hull_intervals.CellTable) intersected with the row intervals
+    of its program. Valid when the parents are inside the set, like the table itself. A row that comes out
+    empty proves that they are not: it gets lo = inf, hi = -inf, so a hull over kept sets skips it."""
+    from scm_to_mdp.scm_learning.hull_intervals import CellTable, _void
+
+    Z, D, card = table.Q, len(data.cards), data.target_cards[i]
+    memo = {} if memo is None else memo  # the cells of the small sets, shared by the sets of a target
+    configs = np.unique(np.asarray(data.inputs, np.int64)[:, list(Z)], axis=0) if Z else np.zeros((1, 0), int)
+    if len(configs) > most_cells:
+        return table
+    dense = table.configs is None
+    lo, hi = table.lo.reshape(card, -1).copy(), table.hi.reshape(card, -1).copy()
+    if dense:
+        at = np.zeros(len(configs), np.int64)
+        for j, z in enumerate(Z):
+            at = at * data.cards[z] + configs[:, j]
+    else:
+        at = np.searchsorted(table._keys, _void(configs))
+    for v in target_values(card):
+        if (i, v) not in memo:
+            memo[(i, v)] = _Cells(data, i, v, level, cache)
+        program = system(memo[(i, v)], Z, D, small)
+        if program is None:
+            continue
+        low, high = row_intervals(*program)
+        lo[v, at], hi[v, at] = np.maximum(lo[v, at], low), np.minimum(hi[v, at], high)
+        if card == 2:
+            lo[0, at], hi[0, at] = 1 - hi[1, at], 1 - lo[1, at]
+    empty = (lo > hi).any(axis=0)
+    lo[:, empty], hi[:, empty] = np.inf, -np.inf
+    if dense:
+        return CellTable(Z, table.cards, lo.reshape(table.lo.shape), hi.reshape(table.hi.shape))
+    return CellTable(Z, table.cards, lo, hi, table.configs)
 
 
 def lp_rule(

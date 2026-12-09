@@ -80,7 +80,7 @@ The short paper learns the parents of every next-state variable and the interval
 | Step | Module |
 |---|---|
 | Parents kept or rejected, $L_i$, default $k_i$ | `discovery/certified_parents.py` (rules: `pair_rule.py`, `pooled_rule.py`) |
-| The linear-program test of a parent set, with a checked certificate (optional, off by default: `fit(..., lp=True)`) | `discovery/lp_rule.py` |
+| The linear-program test of a parent set, with a checked certificate and the row intervals of that program (both optional, off by default: `fit(..., lp=True)`, `learn(..., lp_rows=True)`) | `discovery/lp_rule.py` |
 | Intervals of the tables for a vector $(k_1, \dots, k_n)$ | `scm_learning/hull_intervals.py` (levels: `confidence_sequence.py`) |
 | Robust policy and its certified value | `solving/recursive_robust_vi.py` |
 | Never worse than a known logging policy (optional) | `solving/logger_safe.py` |
