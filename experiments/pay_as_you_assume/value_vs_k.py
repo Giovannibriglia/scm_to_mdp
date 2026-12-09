@@ -12,17 +12,15 @@ Outputs go to outputs/pay_as_you_assume/.
 """
 
 import json
-import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 OUT = Path("outputs/pay_as_you_assume/value_vs_k.jsonl")
 MAIN = ("SysAdmin 9", "Stock Trading 3x2", "Taxi")
 TITLES = ("Domain A (4 parents each)", "Domain B (2 parents each)", "Domain C (1 to 5 parents)")
 SIZES = (10_000, 100_000)
-WORKERS, TIMEOUT = 5, 1800
+TIMEOUT = 1800  # seconds per run: the sweep plans K + 2 vectors
 
 
 def run(domain: str, n: int, seed: int) -> None:
@@ -59,30 +57,20 @@ def run(domain: str, n: int, seed: int) -> None:
 
 
 def run_all(seeds: int) -> None:
+    from pool import run_jobs
+
     done = set()
     if OUT.exists():
-        done = {
-            (r["domain"], r["transitions"], r["seed"]) for r in map(json.loads, OUT.read_text().splitlines())
-        }
-    jobs = [(d, n, s) for s in range(seeds) for n in SIZES for d in MAIN if (d, n, s) not in done]
-
-    def one(job):
-        d, n, s = job
-        cmd = [sys.executable, __file__, "run", d, str(n), str(s)]
-        try:
-            got = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=TIMEOUT, cwd=Path(__file__).parent
-            )
-        except subprocess.TimeoutExpired:
-            return print("timeout", job, flush=True)
-        if got.returncode:
-            return print("failed", job, got.stderr[-600:], flush=True)
-        with OUT.open("a") as f:
-            f.write(got.stdout.strip().splitlines()[-1] + "\n")
-        print("done", job, flush=True)
-
-    with ThreadPoolExecutor(WORKERS) as pool:
-        list(pool.map(one, jobs))
+        rows = map(json.loads, OUT.read_text().splitlines())
+        done = {(r["domain"], r["transitions"], r["seed"]) for r in rows if "error" not in r}
+    jobs = [
+        (f"{d} {n} {s}", [sys.executable, __file__, "run", d, n, s], None)
+        for s in range(seeds)
+        for n in SIZES
+        for d in MAIN
+        if (d, n, s) not in done
+    ]
+    run_jobs(jobs, OUT, timeout=TIMEOUT)
 
 
 def plot() -> None:
