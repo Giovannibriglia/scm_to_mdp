@@ -140,7 +140,8 @@ def rejects(cells: _Cells, Z: tuple, D: int, small: int = 2) -> bool:
 
 def certified_bound(omega, lo: np.ndarray, hi: np.ndarray, u: int, sign: int, dual: np.ndarray) -> float:
     """A checked lower bound on sign * theta_u from the row duals of a solver, read in both sign
-    conventions (either is valid: any nonnegative multipliers certify)."""
+    conventions (either is valid: any nonnegative multipliers certify). The margin grows with the size of
+    the multipliers, which the solver does not normalise, so rounding in the sums stays below it."""
     best = -np.inf
     for p, q in (
         (np.maximum(dual, 0.0), np.maximum(-dual, 0.0)),
@@ -148,7 +149,8 @@ def certified_bound(omega, lo: np.ndarray, hi: np.ndarray, u: int, sign: int, du
     ):
         rest = -np.asarray(omega.T @ (p - q)).ravel()
         rest[u] += sign
-        best = max(best, float(p @ lo - q @ hi + np.minimum(rest, 0.0).sum()))
+        margin = MARGIN * max(1.0, float(p.sum() + q.sum()))
+        best = max(best, float(p @ lo - q @ hi + np.minimum(rest, 0.0).sum()) - margin)
     return best
 
 
@@ -177,7 +179,7 @@ def row_intervals(omega, lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np
             solver.run()
             if solver.getModelStatus() == highspy.HighsModelStatus.kOptimal:
                 dual = np.asarray(solver.getSolution().row_dual, float)
-                bound = certified_bound(rows, lo, hi, u, sign, dual) - MARGIN
+                bound = certified_bound(rows, lo, hi, u, sign, dual)
                 if sign == 1:
                     low[u] = max(low[u], bound)
                 else:
@@ -205,7 +207,10 @@ def tighten(data: Transitions, i: int, table, level: Level, cache: IntervalCache
         for j, z in enumerate(Z):
             at = at * data.cards[z] + configs[:, j]
     else:
-        at = np.searchsorted(table._keys, _void(configs))
+        keys = _void(configs)
+        at = np.searchsorted(table._keys, keys)
+        if len(at) != len(table._keys) or (table._keys[at] != keys).any():
+            return table  # the table was not built from these data: leave it as it is
     for v in target_values(card):
         if (i, v) not in memo:
             memo[(i, v)] = _Cells(data, i, v, level, cache)
