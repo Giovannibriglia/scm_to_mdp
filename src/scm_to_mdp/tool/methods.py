@@ -70,7 +70,14 @@ from scm_to_mdp.core import (
 )
 from scm_to_mdp.scm_learning import nbn_intervals, nbn_point
 from scm_to_mdp.selection import bic_best, given
-from scm_to_mdp.solving import factored_robust_vi, nature_mdp, robust_vi, value_iteration, vertex_robust_vi
+from scm_to_mdp.solving import (
+    factored_robust_vi,
+    nature_mdp,
+    recursive_robust_vi,
+    robust_vi,
+    value_iteration,
+    vertex_robust_vi,
+)
 from scm_to_mdp.utils.limits import run_limited
 
 LEARNERS = (
@@ -85,9 +92,11 @@ LEARNERS = (
     "focus",
     "factored_spibb",
     "kwik",
+    "certified",
     "oracle",
 )
-BASELINES = tuple(x for x in LEARNERS if x not in ("causal", "kwik", "oracle"))  # neither ours nor the oracle
+# neither ours nor the oracle
+BASELINES = tuple(x for x in LEARNERS if x not in ("causal", "kwik", "certified", "oracle"))
 OFFLINE_Q = ("offline_dqn", "offline_cql")
 POINT_ALPHA = 1.0  # X -> MDP: Laplace (Dirichlet(1) posterior mean; scm_learning/nbn_point.py)
 WIDEN_K = 2  # BIC -> IMDP (hull / padded): inputs added to every family (scm_learning/nbn_intervals.py)
@@ -116,6 +125,8 @@ SOLVERS_FOR = {
         "vi",
     ),  # fmt: skip
     "kwik": SET_SOLVERS + ("vi", "spibb"),
+    # "Pay as You Assume": discovery/certified_parents.py + scm_learning/hull_intervals.py
+    "certified": SET_SOLVERS + ("recursive_robust_vi",),
     "flat_rmdp": ("robust_vi", "worst_mdp_vi", "best_mdp_vi"),  # nature's MDP of the joint set
     "flat_mdp": ("vi", "robust_vi"),
     "difarl": ("fqi",),
@@ -127,7 +138,14 @@ SOLVERS_FOR = {
     "factored_spibb": ("spibb",),
     "oracle": ("vi", "robust_vi"),
 }
-ROBUST_SOLVERS = ("box_robust_vi", "vertex_robust_vi", "mccormick_robust_vi", "exact_robust_vi", "robust_vi")
+ROBUST_SOLVERS = (
+    "box_robust_vi",
+    "vertex_robust_vi",
+    "mccormick_robust_vi",
+    "exact_robust_vi",
+    "robust_vi",
+    "recursive_robust_vi",  # solving/recursive_robust_vi.py (Mathiesen's recursive bound)
+)
 STEPS = ("discovery", "selection", "learning", "relax", "training", "solve")  # every step a method can have
 STOPPED = ("timeout", "memout")
 # Method names before 2026-10-26: the robust arms are interval MDPs, so "-> RMDP" became "-> IMDP" (and the
@@ -263,6 +281,17 @@ class Method:
             fits = {"s4": SET_SOLVERS, "kwik": SET_SOLVERS, "point": ("vi",), "spibb": ("spibb",)}
             if mode not in KWIK_MODES or self.solver not in fits[mode]:
                 raise ValueError(f"kwik mode {mode!r} is solved with one of {fits.get(mode)}")
+        elif self.learner == "certified":
+            from scm_to_mdp.discovery import certified_parents
+            from scm_to_mdp.scm_learning import hull_intervals
+
+            if self.discovery is not None or self.selection is not None:
+                raise ValueError("the certified learner has its own discovery and no selection to choose")
+            _check_options(certified_parents.fit, self.discovery_options, 1, "discovery (certified parents)")
+            _check_options(hull_intervals.learn, self.learning_options, 2, "learning (hull intervals)")
+            budget = self.learning_options.get("memory_budget_bytes") is not None
+            if budget and self.solver != "recursive_robust_vi":
+                raise ValueError("a memory budget is planned with the solver 'recursive_robust_vi' only")
         else:
             if self.discovery is not None or self.selection is not None:
                 raise ValueError(f"learner {self.learner!r} has no discovery or selection to choose")
@@ -301,6 +330,8 @@ class Method:
             _check_options(solver_fn, self.solver_options, 3 if self.solver == "vi" else 2, "solver")
         elif self.solver in ("mccormick_robust_vi", "exact_robust_vi"):
             _check_options(factored_robust_vi.solve, self.solver_options, 4, "solver (Schnitzer et al.)")
+        elif self.solver == "recursive_robust_vi":
+            _check_options(recursive_robust_vi.solve, self.solver_options, 2, "solver (recursive bound)")
         elif self.solver in ("worst_mdp_vi", "best_mdp_vi"):
             _check_options(nature_mdp.solve, self.solver_options, 2, "solver (nature's MDP)")
             if "choice" in self.solver_options:
@@ -326,7 +357,7 @@ class Method:
             if self.discovery == "oracle":
                 return "reference"
             return "baseline" if self.discovery in FIXED_GRAPHS else "ours"
-        if self.learner == "kwik":
+        if self.learner in ("kwik", "certified"):
             return "ours"
         if self.learner in BASELINES or self.discovery in FIXED_GRAPHS:
             return "baseline"
@@ -337,11 +368,12 @@ class Method:
     @property
     def guarantee(self) -> bool:
         """Whether the method's promise is meant as a lower bound on the true value (for "causal":
-        when the selected graph contains the true parents)."""
+        when the selected graph contains the true parents; for "certified": when every state variable i
+        has at most k_i parents, the assumed vector of bounds)."""
         adversarial = self.solver_options.get("nature", "adversarial") == "adversarial"  # robust_vi
         return (
             self.solver in ROBUST_SOLVERS
-            and self.learner in ("causal", "kwik", "flat_rmdp", "oracle")
+            and self.learner in ("causal", "kwik", "certified", "flat_rmdp", "oracle")
             and adversarial
         )
 
@@ -522,6 +554,14 @@ def learning_steps(
             ("discovery", lambda d: discover(d, **m.discovery_options)),
             ("learning", lambda structure: kwik_learn(data, structure, **m.learning_options)),
         ]
+    if m.learner == "certified":
+        from scm_to_mdp.discovery import certified_parents
+        from scm_to_mdp.scm_learning import hull_intervals
+
+        return [
+            ("discovery", lambda d: certified_parents.fit(d, **m.discovery_options)),
+            ("learning", lambda structure: hull_intervals.learn(data, structure, **m.learning_options)),
+        ]
     if m.learner == "focus":
         options = {"seed": seed, **m.learning_options}
         return [
@@ -542,6 +582,8 @@ def solver_steps(data: Dataset, method: Method, gamma: float, seed: int = 0) -> 
     if method.solver in ("mccormick_robust_vi", "exact_robust_vi"):
         how = "mccormick" if method.solver == "mccormick_robust_vi" else "vertex"
         return [("solve", lambda bounds: factored_robust_vi.solve(bounds, gamma, how, **opts))]
+    if method.solver == "recursive_robust_vi":
+        return [("solve", lambda bounds: recursive_robust_vi.solve(bounds, gamma, **opts))]
     if method.solver in ("worst_mdp_vi", "best_mdp_vi"):
         choice = "worst" if method.solver == "worst_mdp_vi" else "best"
         return [("solve", lambda bounds: nature_mdp.solve(bounds, gamma, choice=choice, **opts))]
@@ -585,6 +627,10 @@ def _graph_view(x, data: Dataset):
     saved models) with its share of "don't know"."""
     if x is None or isinstance(x, Graph):
         return x
+    if hasattr(x, "floors"):  # CertifiedParents: the union of the kept sets at the default bounds
+        label = lambda ks: "-".join("inf" if k is None else str(k) for k in ks)  # noqa: E731
+        report = {"certified_lower_bounds": label(x.floors), "default_bounds": label(x.default)}
+        return Graph(x.parents(x.default), report=report)
     known = [f.known.mean() for f in x.factors.values()]
     params = {f"kwik_{k}": v for k, v in x.params.items()}  # k, m, m_sub, eps(1), D, delta, accuracy
     return Graph(x.parents(data), report={"kwik_dont_know": float(1 - np.mean(known)), **params})
@@ -593,7 +639,10 @@ def _graph_view(x, data: Dataset):
 def _shared_key(method: Method):
     """Methods with the same discovery and selection (on the same data) share their graph: the causal
     learner and Factored SPIBB on a graph (one discovery for every compilation of it), and the kwik
-    learner's structure (one per discovery and its options, for every S4 mode)."""
+    learner's structure (one per discovery and its options, for every S4 mode), and the certified
+    learner's kept sets (one discovery for every vector of bounds)."""
+    if method.learner == "certified":
+        return ("certified_parents", tuple(sorted(method.discovery_options.items())), None)
     if method.learner not in ("causal", "factored_spibb", "kwik"):
         return None
     return (method.discovery, tuple(sorted(method.discovery_options.items())), method.selection)
@@ -659,12 +708,15 @@ def learn(
         if isinstance(x, Graph):
             result.graph = x
             result.info.update(x.report)
-        if name == "discovery" and method.learner == "kwik":  # the structure goes on; a Graph view is kept
+        if name == "discovery" and method.learner in (
+            "kwik",
+            "certified",
+        ):  # the structure goes on; a Graph view is kept
             result.graph = _graph_view(x, data)
             result.info.update(result.graph.report)
         if isinstance(x, ActionGroups):
             result.info["groups"] = len(x.groups)
-        if isinstance(x, FactorBounds):
+        if isinstance(x, FactorBounds) or hasattr(x, "memory_budget_bytes"):  # or a LazyBounds
             result.info.update({k: v for k, v in x.info.items() if not k.startswith("_")})  # "_": internal
     result.model = x
     return result
