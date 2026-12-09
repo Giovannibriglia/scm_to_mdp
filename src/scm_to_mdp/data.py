@@ -12,6 +12,8 @@ The table has one row per transition: columns x (state at t), a (action columns 
 at t+1). Other columns are ignored. Index (episode, t) is needed by PCMCI+ and by sample sweeps.
 """
 
+import dataclasses
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -102,3 +104,16 @@ def first_transitions(df: pd.DataFrame, n: int) -> pd.DataFrame:
     if len(df) < n:
         raise DataError(f"the table has {len(df)} transitions, fewer than {n}")
     return df.sort_index(level=["episode", "t"]).iloc[:n]
+
+
+def split_episodes(data: Dataset, frac: float) -> tuple[Dataset, Dataset]:
+    """(A, B): A = the first ceil(frac * episodes) episodes in time, B = the rest. Every state and action
+    of the full data is kept in both (so models learned from them share one grid). The split is by time, so
+    it is valid also for a logger that adapts across episodes."""
+    if not 0 < frac < 1:
+        raise ValueError("frac must be in (0, 1)")
+    episodes = data.df.index.get_level_values(0)
+    order = np.unique(episodes)  # episodes are numbered in the order they were logged
+    cut = order[: math.ceil(frac * len(order))]
+    in_a = np.isin(episodes, cut)
+    return dataclasses.replace(data, df=data.df[in_a]), dataclasses.replace(data, df=data.df[~in_a])
