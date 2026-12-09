@@ -1,4 +1,4 @@
-"""Builds the three notebooks of the paper experiments from outputs/paper/: comparison_their_protocol.ipynb
+"""Builds the three notebooks of the paper experiments from outputs/pay_as_you_assume/: comparison_their_protocol.ipynb
 (runs.jsonl: our method, Simao & Spaan's, the oracle, the lag-only DYNOTEARS route), ablations.ipynb and
 robustness.ipynb (stress.jsonl, sample_size.jsonl, the sensitivity runs, run times). The readings are in
 readings.json next to this file (written after looking at the numbers)."""
@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+NOTEBOOKS = Path(__file__).resolve().parents[2] / "notebooks" / "pay_as_you_assume"
 READINGS = json.loads(Path(__file__).with_name("readings.json").read_text())
 
 
@@ -49,7 +50,8 @@ import matplotlib.pyplot as plt
 
 setup()
 plt.rcParams.update({"figure.dpi": 130, "axes.grid": False})
-OUT = Path("outputs/paper")
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "pyproject.toml").exists())  # the repository
+OUT = ROOT / "outputs/pay_as_you_assume"
 runs = [json.loads(line) for line in (OUT / "runs.jsonl").read_text().splitlines()]
 errors = [r for r in runs if "error" in r]
 runs = [r for r in runs if "error" not in r]
@@ -235,7 +237,7 @@ for domain in MAIN:
 """)
 nb.md("**Reading.** CERTIFIED_READING")
 nb.md("## 6. What can and cannot be claimed\n\nCOMPARISON_VERDICT")
-nb.write("comparison_their_protocol.ipynb")
+nb.write(NOTEBOOKS / "comparison_their_protocol.ipynb")
 
 # ------------------------------------------------------------------------------------------------- ablations
 nb = Notebook()
@@ -312,7 +314,7 @@ for domain in MAIN:
     display(summary(ab[ab.domain == domain], "discovery seconds").reindex(["merged", "merged, pair tests only", "merged, pooled test only"]))
 """)
 nb.md("**Reading.** ABLATION_TIME")
-nb.write("ablations.ipynb")
+nb.write(NOTEBOOKS / "ablations.ipynb")
 
 # ------------------------------------------------------------------------------------------------ robustness
 nb = Notebook()
@@ -327,7 +329,7 @@ nb.code('GROUPS, EXTRA = ("merged",), ()\n' + PRELUDE)
 nb.md(r"""
 ## 1. Stress test: no upper bound on the number of parents
 
-The hardness example of Guo & Brunskill (2017, Sec. 4), made concrete (`experiments/paper/stress_no_upper_bound.py`). Five binary features; feature $i$ depends on itself, on every earlier feature and on feature 5 (a toggle), so the numbers of parents are 2, 3, 4, 5 and 5. A feature can switch on only when every earlier one is on; it does so often when the toggle is on and rarely when it is off; the toggle is on in about 8% of the logged transitions. One action variable has no effect. A method that is given a small in-degree cannot be right here. Discovery only, 10 seeds per size.
+The hardness example of Guo & Brunskill (2017, Sec. 4), made concrete (`experiments/pay_as_you_assume/stress_no_upper_bound.py`). Five binary features; feature $i$ depends on itself, on every earlier feature and on feature 5 (a toggle), so the numbers of parents are 2, 3, 4, 5 and 5. A feature can switch on only when every earlier one is on; it does so often when the toggle is on and rarely when it is off; the toggle is on in about 8% of the logged transitions. One action variable has no effect. A method that is given a small in-degree cannot be right here. Discovery only, 10 seeds per size.
 """)
 nb.code(r"""
 stress = pd.DataFrame([json.loads(line) for line in (OUT / "stress.jsonl").read_text().splitlines()])
@@ -447,4 +449,4 @@ if sp:
     display(pd.DataFrame(sp).pivot_table(index="domain", columns="transitions", values="model seconds").round(1))
 """)
 nb.md("**Reading.** TIME_READING")
-nb.write(sys.argv[1] if len(sys.argv) > 1 else "robustness.ipynb")
+nb.write(sys.argv[1] if len(sys.argv) > 1 else NOTEBOOKS / "robustness.ipynb")

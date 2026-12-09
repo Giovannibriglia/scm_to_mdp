@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))  # two_models.py is next to the notebooks
+sys.path.insert(0, str(ROOT / "notebooks" / "two_models"))  # two_models.py is next to the notebooks
 
 from two_models import change_trial  # noqa: E402
 

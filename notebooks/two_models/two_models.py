@@ -34,7 +34,8 @@ DELTA = 0.05  # all intervals of one model hold together with probability >= 1 -
 ALPHA = 0.05  # all false alarms of the change test together
 GAMMA = 0.95  # discount
 COLOUR = {"A": "#0072B2", "B": "#D55E00"}  # blue, vermilion (Okabe & Ito)
-FIGURES = Path("outputs/two_models")
+ROOT = Path(__file__).resolve().parents[2]  # the repository
+FIGURES = ROOT / "outputs" / "two_models"
 
 
 def show(fig, name: str):

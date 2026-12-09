@@ -10,9 +10,9 @@ import time
 
 import numpy as np
 
-from scm_to_mdp.assumption_curve import Transitions, learn_structure
-from scm_to_mdp.assumption_curve.level import unspent_share
-from scm_to_mdp.assumption_curve.pooled import pooled_test, recommend
+from scm_to_mdp.discovery.pair_rule import Transitions, learn_structure
+from scm_to_mdp.discovery.pooled_rule import default_set, pooled_rule
+from scm_to_mdp.scm_learning.confidence_sequence import unspent_share
 
 D, TARGETS, Q, K, DELTA = 10, 9, 4, 5, 0.05
 PARENTS = [tuple(sorted((i + j) % D for j in range(Q))) for i in range(TARGETS)]
@@ -35,11 +35,11 @@ if __name__ == "__main__":
             alpha = DELTA * unspent_share(D) / 2 / TARGETS
             lower, size, contains, rejected = [], [], [], 0
             for i, pa in enumerate(PARENTS):
-                res = pooled_test(data, i, K, alpha)
+                res = pooled_rule(data, i, K, alpha)
                 rejected += pa not in res["kept"][Q]
                 L = res["lower_bound"]
                 start = max(res["kept"][L], key=lambda A: res["scores"](A)[0])
-                chosen, _, _ = recommend(res["scores"], start, K)
+                chosen, _, _ = default_set(res["scores"], start, K)
                 lower.append(L)
                 size.append(len(chosen))
                 contains.append(set(pa) <= set(chosen))

@@ -1,5 +1,5 @@
 """Every run on Simao & Spaan's protocol (run_one.py), each in its own process, in parallel, with a time
-limit and a memory limit. Results are appended to outputs/paper/runs.jsonl; runs already there are skipped.
+limit and a memory limit. Results are appended to outputs/pay_as_you_assume/runs.jsonl; runs already there are skipped.
 Seeds go first to last, so a partial file is a complete comparison on fewer seeds."""
 
 import json
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import psutil
 
-OUT = Path("outputs/paper/runs.jsonl")
+OUT = Path("outputs/pay_as_you_assume/runs.jsonl")
 WORKERS, TIMEOUT, MEMORY_GB = 5, 900, 8.0
 MAIN = ("SysAdmin 9", "Stock Trading 3x2", "Taxi")
 SIZES = (1_000, 3_000, 10_000, 30_000, 100_000)

@@ -1,4 +1,4 @@
-"""The results figure for write-ups that must not name the domains: outputs/paper/results_generic.pdf.
+"""The results figure for write-ups that must not name the domains: outputs/pay_as_you_assume/results_generic.pdf.
 Top: return of the learned policy (0 = random policy, 1 = optimum; dotted = the logging policy).
 Bottom: the value each interval method certifies, on the same kind of scale."""
 
@@ -6,14 +6,13 @@ import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 
 from scm_to_mdp.plotting.style import setup
 
 setup()
 plt.rcParams.update({"axes.grid": False})
-OUT = Path("outputs/paper")
+OUT = Path("outputs/pay_as_you_assume")
 MAIN = ["SysAdmin 9", "Stock Trading 3x2", "Taxi"]
 TITLES = ["Domain A (4 parents)", "Domain B (2 parents)", "Domain C (1 to 5 parents)"]
 rows, seen = [], set()

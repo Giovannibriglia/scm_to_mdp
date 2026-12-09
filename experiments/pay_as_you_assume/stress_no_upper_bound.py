@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from scm_to_mdp.tool import curve_arms as ca
+from scm_to_mdp.discovery import certified_parents
 
 N_FEATURES, HORIZON, DELTA = 5, 50, 0.05
 TRUE = [2, 3, 4, 5, 5]
@@ -57,11 +57,12 @@ if __name__ == "__main__":
     n, seed = int(float(sys.argv[1])), int(sys.argv[2])
     data = sample(n, seed)
     t0 = time.perf_counter()
-    curve, kappa, info = ca.fit_merged(data, DELTA)
+    structure = certified_parents.fit(data, DELTA)
+    kappa, info, floors = structure.default, structure.info, structure.floors
     parents = [{f"f{j + 1}" for j in range(i + 1)} | {"f5"} for i in range(N_FEATURES)]
     print(json.dumps({
-        "transitions": n, "seed": seed, "true": TRUE, "floors": list(curve.floors), "recommended": list(kappa),
+        "transitions": n, "seed": seed, "true": TRUE, "floors": list(floors), "recommended": list(kappa),
         "pair": [x["pair"] for x in info], "pooled": [x["pooled"] for x in info],
-        "above the truth": int(sum(f is not None and f > t for f, t in zip(curve.floors, TRUE, strict=True))),
+        "above the truth": int(sum(f is not None and f > t for f, t in zip(floors, TRUE, strict=True))),
         "recommended set contains the parents": [None if "set" not in x else p <= set(x["set"]) for x, p in zip(info, parents, strict=True)],
         "share of rows with the toggle on": float(data.df["f5"].mean()), "seconds": time.perf_counter() - t0}))  # fmt: skip
