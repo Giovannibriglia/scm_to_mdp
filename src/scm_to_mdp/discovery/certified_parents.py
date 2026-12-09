@@ -14,6 +14,9 @@ picked by a heuristic significance test (pooled_rule.default_set). It is an assu
 Two rules reject a candidate set, each on its own event:
     pair rule     discovery/pair_rule.py     two cells whose intervals are too far apart for the set
     pooled rule   discovery/pooled_rule.py   a sequential likelihood-ratio test of the set against a mixture
+A third, optional rule (lp=True) works on the pair rule's event and so costs no confidence:
+    LP rule       discovery/lp_rule.py       no table on the set fits the intervals (a linear program);
+                                             the pair rule is its certificate with two cells
 The pair rule spends delta as scm_learning/confidence_sequence.Level does; that level leaves a share of
 delta unspent (confidence_sequence.unspent_share), which the pooled rule and the second intervals of
 scm_learning/hull_intervals.py share. So everything holds together with probability >= 1 - delta.
@@ -26,6 +29,7 @@ import itertools
 from dataclasses import dataclass
 
 from scm_to_mdp.core import Dataset
+from scm_to_mdp.discovery.lp_rule import lp_rule
 from scm_to_mdp.discovery.pair_rule import TargetStructure, Transitions, block_summary, learn_structure
 from scm_to_mdp.discovery.pooled_rule import SetScores, default_set, pooled_rule
 from scm_to_mdp.scm_learning.confidence_sequence import IntervalCache, Level, unspent_share
@@ -86,13 +90,15 @@ def fit(
     level: float = 0.05,
     pair: bool = True,
     pooled: bool = True,
+    lp: bool = False,
     pair_result=None,
     store_bytes: float = 2e8,
 ) -> CertifiedParents:
     """Kept parent sets, lower bounds and default bounds of every state variable (module docstring).
     max_bound: K, the largest set size tested (None: min(inputs - 1, 5)). level: the significance level of
     the heuristic that picks the default bounds. pair=False or pooled=False drops one rule (an ablation; the
-    budgets stay the same, so an ablation never gains budget). pair_result: CertifiedParents.pair_result of
+    budgets stay the same, so an ablation never gains budget). lp=True also applies the LP rule to the sets
+    that the other rules keep (slower; it can only reject more). pair_result: CertifiedParents.pair_result of
     an earlier call on the same data, K and delta. store_bytes: the cap of each of the pair rule's two
     stores (cell intervals, pairs); a full store only lowers power."""
     T = to_transitions(data)
@@ -122,6 +128,8 @@ def fit(
                 A for A in res["kept"][k]
                 if any(set(P) <= set(A) and set(A) - set(P) <= set(R) for P, R in pair_blocks)
             ]  # fmt: skip
+            if lp and sets:
+                sets = lp_rule(T, i, sets, pair_level, cache)
             blocks[k] = [(A, ()) for A in sets]
             if sets and lower is None:
                 lower = k

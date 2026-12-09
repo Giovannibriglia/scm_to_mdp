@@ -80,6 +80,7 @@ The short paper learns the parents of every next-state variable and the interval
 | Step | Module |
 |---|---|
 | Parents kept or rejected, $L_i$, default $k_i$ | `discovery/certified_parents.py` (rules: `pair_rule.py`, `pooled_rule.py`) |
+| The linear-program test of a parent set, with a checked certificate (optional, off by default: `fit(..., lp=True)`) | `discovery/lp_rule.py` |
 | Intervals of the tables for a vector $(k_1, \dots, k_n)$ | `scm_learning/hull_intervals.py` (levels: `confidence_sequence.py`) |
 | Robust policy and its certified value | `solving/recursive_robust_vi.py` |
 | Never worse than a known logging policy (optional) | `solving/logger_safe.py` |
@@ -106,6 +107,8 @@ Run the commands from the root of the repository. Every script skips the runs al
 .venv/bin/python experiments/pay_as_you_assume/value_vs_k.py all   # the certified value against k
 .venv/bin/python experiments/pay_as_you_assume/run_checks.py       # the stress test and the sample-size check
 ```
+
+Runs go through `experiments/pay_as_you_assume/pool.py`: in parallel (`PAYA_WORKERS`, default 5), each stopped after `PAYA_TIMEOUT` seconds (default 900) or above `PAYA_MEMORY_GB` (default 8). A stopped run is recorded with its reason.
 
 Then the figures and the notebooks:
 
