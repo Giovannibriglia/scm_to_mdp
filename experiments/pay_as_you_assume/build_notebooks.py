@@ -1,5 +1,5 @@
-"""Builds the three notebooks of the paper experiments from outputs/pay_as_you_assume/: comparison_their_protocol.ipynb
-(runs.jsonl: our method, Simao & Spaan's, the oracle, the lag-only DYNOTEARS route), ablations.ipynb and
+"""Builds the three notebooks of the paper experiments (notebooks/pay_as_you_assume/) from
+outputs/pay_as_you_assume/: comparison_their_protocol.ipynb (runs.jsonl: our method, Simao & Spaan's, the oracle, the lag-only DYNOTEARS route), ablations.ipynb and
 robustness.ipynb (stress.jsonl, sample_size.jsonl, the sensitivity runs, run times). The readings are in
 readings.json next to this file (written after looking at the numbers)."""
 

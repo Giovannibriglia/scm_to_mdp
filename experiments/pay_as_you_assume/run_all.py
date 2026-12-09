@@ -1,5 +1,6 @@
 """Every run on Simao & Spaan's protocol (run_one.py), each in its own process, in parallel, with a time
-limit and a memory limit. Results are appended to outputs/pay_as_you_assume/runs.jsonl; runs already there are skipped.
+limit and a memory limit. Results are appended to outputs/pay_as_you_assume/runs.jsonl; runs already there
+are skipped.
 Seeds go first to last, so a partial file is a complete comparison on fewer seeds."""
 
 import json

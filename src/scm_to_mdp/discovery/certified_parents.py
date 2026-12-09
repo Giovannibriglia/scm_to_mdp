@@ -32,7 +32,7 @@ from scm_to_mdp.scm_learning.confidence_sequence import IntervalCache, Level, un
 
 
 def to_transitions(data: Dataset) -> Transitions:
-    """The pipeline's Dataset as plain arrays: inputs (state variables, then action variables), next values."""
+    """The pipeline's Dataset as plain arrays: inputs (state, then action variables) and next values."""
     cards = tuple(data.cards[x] for x in data.inputs)
     return Transitions(
         data.df[data.inputs].to_numpy(),
@@ -133,6 +133,15 @@ def fit(
         start = max((A for A, _ in blocks[lower]), key=lambda A: res["scores"](A)[0])
         chosen, _, untested = default_set(res["scores"], start, K, level)
         default.append(len(chosen))
-        info.append({"pair": s.lower_bound, "pooled": res["lower_bound"], "lower": lower, "k": len(chosen),
-                     "set": [data.inputs[z] for z in chosen], "indices": chosen, "untested": untested})  # fmt: skip
+        info.append(
+            {
+                "pair": s.lower_bound,
+                "pooled": res["lower_bound"],
+                "lower": lower,
+                "k": len(chosen),
+                "set": [data.inputs[z] for z in chosen],
+                "indices": chosen,
+                "untested": untested,
+            }
+        )
     return CertifiedParents(data, T, merged, pair_level, cache, delta, tuple(default), info, pair_result)

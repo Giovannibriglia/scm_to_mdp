@@ -1,4 +1,4 @@
-"""Optional: a policy that is never worse than a KNOWN logging policy, on the method's event (step S6).
+"""Optional: a policy that is never worse than a KNOWN logging policy, on the method's event (step S8).
 
 The setting of safe policy improvement (Laroche, Trichelair & Tachet des Combes 2019; Simao & Spaan 2019):
 the logging policy pi_b is given. With the factor intervals of a vector of bounds kappa (or of no
@@ -76,8 +76,9 @@ def improve_on_logger(
     max_iterations: int = 100_000,
 ) -> dict:
     """logger [S, K]: the known logging policy. intervals_of, reward_of, leaf_of as in
-    recursive_robust_vi.robust_vi. Returns {"probs": the improved policy, "bound": a lower bound on its value per state, "moved": the
-    share of the logger's probability moved in the first round, "rounds": the rounds that changed it}."""
+    recursive_robust_vi.robust_vi. Returns {"probs": the improved policy, "bound": a lower bound on its
+    value per state, "moved": the share of the logger's probability moved in the first round, "rounds":
+    the rounds that changed it}."""
     probs = np.array(logger, float)
     S, K = probs.shape
     if not np.allclose(probs.sum(1), 1) or (probs < 0).any():

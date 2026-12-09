@@ -1,4 +1,5 @@
-"""The results figure for write-ups that must not name the domains: outputs/pay_as_you_assume/results_generic.pdf.
+"""The results figure for write-ups that must not name the domains:
+outputs/pay_as_you_assume/results_generic.pdf.
 Top: return of the learned policy (0 = random policy, 1 = optimum; dotted = the logging policy).
 Bottom: the value each interval method certifies, on the same kind of scale."""
 

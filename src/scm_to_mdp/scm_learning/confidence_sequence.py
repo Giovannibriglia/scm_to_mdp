@@ -15,8 +15,8 @@ over all cells of all sets, so no set is ever charged more than twice what that 
 
 The interval is a confidence sequence: valid at every number of transitions at once (any stopping rule,
 offline or online), for the AVERAGE of success probabilities that may differ and depend on the past
-(order_model_discrete.ipynb, Statement 4: Ville's inequality on a 60-point mixture of exponential
-supermartingales, with Hoeffding's (1963) concavity step).
+(notebooks/history/order_model_discrete.ipynb, Statement 4: Ville's inequality on a 60-point mixture of
+exponential supermartingales, with Hoeffding's (1963) concavity step).
 """
 
 import math
@@ -70,10 +70,11 @@ def unspent_share(n_inputs: int) -> float:
 
 class OwnCellsLevel:
     """The level of the second event E2 (the second intervals of hull_intervals.py): for every target, the
-    intervals of the cells of its TRUE parent set hold, each at budget / (V * cells(Pa)). The true set is unknown but fixed, so the level
-    of a set Q, log(budget / (V * cells(Q))), is fixed before the data, and the failure probabilities summed
-    over the targets, their values and the cells of their own parent sets are at most `budget`. No union
-    over candidate sets (as in invariant causal prediction, Peters, Buhlmann & Meinshausen 2016, Thm 1)."""
+    intervals of the cells of its TRUE parent set hold, each at budget / (V * cells(Pa)). The true set is
+    unknown but fixed, so the level of a set Q, log(budget / (V * cells(Q))), is fixed before the data,
+    and the failure probabilities summed over the targets, their values and the cells of their own parent
+    sets are at most `budget`. No union over candidate sets (as in invariant causal prediction, Peters,
+    Buhlmann & Meinshausen 2016, Thm 1)."""
 
     def __init__(self, cards: list[int], target_cards: list[int], budget: float):
         if not 0 < budget < 1:

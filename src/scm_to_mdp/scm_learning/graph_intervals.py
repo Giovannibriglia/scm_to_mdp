@@ -16,8 +16,9 @@ INTERVALS = ("cp_fixed", "cp_union", "time_uniform")
 
 def learn(data: Dataset, parents: dict, delta: float = 0.05, interval: str = "cp_fixed") -> FactorBounds:
     """parents: state variable -> input names. interval:
-        "cp_fixed"      Clopper-Pearson at delta / U, delta / (2U) per tail: the paper's construction (exact for
-                        counts fixed in advance; with counts that depend on the data it is the paper's claim)
+        "cp_fixed"      Clopper-Pearson at delta / U, delta / (2U) per tail: the paper's construction (exact
+                        for counts fixed in advance; with counts that depend on the data it is the
+                        paper's claim)
         "cp_union"      the pipeline's learner (scm_learning/nbn_intervals.py): Clopper-Pearson with a union
                         over the visit counts, valid at random counts
         "time_uniform"  the confidence sequence of confidence_sequence.py at delta / U: valid at random counts

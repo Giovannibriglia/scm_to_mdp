@@ -1,12 +1,13 @@
-"""The pair rule: discovery with no assumed bound (steps S2-S3 of the certified learner): for every target, the parent sets the data do not reject at
-every size k = 0..K, the lower bound L on the number of parents, and a label for every edge.
+"""The pair rule: discovery with no assumed bound (steps S2-S3 of the certified learner). For every target:
+the parent sets the data do not reject at every size k = 0..K, the lower bound L on the number of parents,
+and a label for every edge. "The event" below is the one of scm_learning/confidence_sequence.py.
 
-The test (order_model_discrete.ipynb, Statement 3; scaling_cd.ipynb, Statement 5). If the parents of a
+The test (notebooks/history: order_model_discrete, Statement 3; scaling_cd, Statement 5). If the parents of a
 target are inside a set P, the average probability of a cell c is a mixture of the conditionals given the
 cells of P, weighted by how c's transitions spread over the cells of P. So two cells c, c' with
 lo_c - hi_c' > TV_P(c, c') (the total variation between their spreads) prove that the parents are NOT inside
-P. On the event of scm_learning/confidence_sequence.py no superset of the parents is ever rejected, whatever pairs are tried and however
-they were chosen from the data.
+P. On the event no superset of the parents is ever rejected, whatever pairs are tried and however they
+were chosen from the data.
 
 A pair rejects every P with TV_P < separation, and TV_P can only grow when inputs are added to P: the
 rejected sets form a down-set, the kept sets an up-set. All sizes k use ONE pool of pairs per target, so a
@@ -84,7 +85,7 @@ class Pair:
 
 @dataclass
 class TargetStructure:
-    """What the data say about the parents of one target, on the event of scm_learning/confidence_sequence.py."""
+    """What the data say about the parents of one target, on the event."""
 
     lower_bound: int | None  # L: "at most L - 1 parents" is refuted; None: every size up to K is refuted
     blocks: dict  # k -> list of (P, A): the kept sets of size k (module docstring)
@@ -392,7 +393,7 @@ def learn_structure(
     cross: int = 4,
 ) -> tuple[list[TargetStructure], Level, IntervalCache]:
     """For every target: kept parent sets for k = 0..max_bound, the lower bound L, and the labels, all on the
-    event of scm_learning/confidence_sequence.py (probability >= 1 - delta for all targets together, at any number of transitions)."""
+    event (probability >= 1 - delta for all targets together, at any number of transitions)."""
     X, cards, D = np.asarray(data.inputs, np.int64), list(data.cards), len(data.cards)
     if not 0 <= max_bound <= D - 1:  # at k = D no set avoids x, so "in every kept set" would prove nothing
         raise ValueError(f"max_bound must be in 0..{D - 1} (the number of inputs minus one)")

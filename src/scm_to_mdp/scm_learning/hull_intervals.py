@@ -228,8 +228,9 @@ class FactorBank:
 
     def tight_group(self, i, k) -> list[CellTable] | None:
         """The second intervals: the tables, at the level of E2 (confidence_sequence.OwnCellsLevel), of the
-        kept sets of EVERY size from the lower bound to k (the true set is one of them if |Pa_i| <= k). None if there are more
-        than most_sets: no group then, since a part of the family would not be a valid hull."""
+        kept sets of EVERY size from the lower bound to k (the true set is one of them if |Pa_i| <= k).
+        None if there are more than most_sets: no group then, since a part of the family would not be a
+        valid hull."""
         if (i, k) not in self._tight:
             s, sets = self.structures[i], []
             for size in range(s.lower_bound, k + 1):

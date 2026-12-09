@@ -1,13 +1,14 @@
 """The certified value as a function of the assumed bound k (paper figure with k on the x-axis).
 
-One fit of the merged method per (domain, transitions, seed) on Simao & Spaan's protocol (run_one.setup),
+One fit of the method per (domain, transitions, seed) on Simao & Spaan's protocol (protocol.setup),
 then one robust policy per common bound k = 0..K and for "no bound". Variable i gets max(L_i, k), with L_i
 its certified lower bound; a variable with no lower bound (more than K parents) keeps "no bound". Everything
 is on the same event, so no extra confidence is paid for the sweep (Theorem 1 holds for every vector).
 
-    python experiments/pay_as_you_assume/value_vs_k.py run "SysAdmin 9" 10000 0     one JSON line
-    python experiments/pay_as_you_assume/value_vs_k.py all [seeds]                  every run, appended to the output
-    python experiments/pay_as_you_assume/value_vs_k.py plot                         outputs/pay_as_you_assume/value_vs_k.pdf
+    python experiments/pay_as_you_assume/value_vs_k.py run "SysAdmin 9" 10000 0   one JSON line
+    python experiments/pay_as_you_assume/value_vs_k.py all [seeds]                every run, appended
+    python experiments/pay_as_you_assume/value_vs_k.py plot                       value_vs_k.pdf
+Outputs go to outputs/pay_as_you_assume/.
 """
 
 import json
