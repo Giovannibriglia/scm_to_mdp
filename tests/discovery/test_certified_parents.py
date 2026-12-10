@@ -9,8 +9,15 @@ import pytest
 
 from certified import sysadmin
 from scm_to_mdp.discovery import certified_parents
-from scm_to_mdp.discovery.pair_rule import Transitions, block_summary, kept_blocks, kept_sets, learn_structure
-from scm_to_mdp.discovery.pooled_rule import SetScores, default_set, pooled_rule
+from scm_to_mdp.discovery.pair_rule import (
+    Pair,
+    Transitions,
+    block_summary,
+    kept_blocks,
+    kept_sets,
+    learn_structure,
+)
+from scm_to_mdp.discovery.pooled_rule import FamilyScores, SetScores, default_set, pooled_rule
 
 # ---- the exact search for kept sets ------------------------------------------------------------
 
@@ -99,16 +106,49 @@ def test_parents_that_act_only_together_are_found():
 def test_the_pooled_numerator_is_a_product_of_predictions_made_from_the_past():
     *_, data, _ = sysadmin(3, 400, 4)
     scores = SetScores(data, 0)
-    X, y, V = scores.X, scores.y, scores.V
+    X, y, V = np.asarray(data.inputs), np.asarray(data.next_values[:, 0]), scores.V
     for Q in [(), (0,), (1, 3), (0, 1, 2, 3)]:
         seen, total = {}, 0.0
         for t in range(len(X)):  # Krichevsky-Trofimov: (count of this value so far + 1/2) / (visits + V/2)
             n = seen.setdefault(tuple(X[t, list(Q)]), np.zeros(V))
             total += math.log((n[y[t]] + 0.5) / (n.sum() + V / 2))
             n[y[t]] += 1
-        ml, bd, _ = scores(Q)
+        ml, bd = scores(Q)
         assert bd == pytest.approx(total)
         assert bd <= ml + 1e-9
+
+
+def test_the_shared_scores_equal_the_scores_of_one_set_at_a_time():
+    rng = np.random.default_rng(5)
+    cards = (3, 2, 4, 2, 5)  # inputs and targets with different numbers of values
+    X = np.stack([rng.integers(0, c, 700) for c in cards], axis=1)
+    Y = np.stack([(X[:, 0] + rng.integers(0, 2, 700)) % 3, rng.integers(0, 2, 700)], axis=1)
+    data = Transitions(X, cards, Y, 2)
+    family = FamilyScores(data, 4)
+    assert family.sets == [Q for s in range(5) for Q in itertools.combinations(range(5), s)]
+    for i in range(2):
+        alone = SetScores(data, i)
+        for r, Q in enumerate(family.sets):
+            assert (family.log_ml[r, i], family.log_bd[r, i]) == pytest.approx(alone(Q), abs=1e-8)
+
+
+def test_the_spread_of_a_pair_equals_its_definition():
+    rng = np.random.default_rng(6)
+    cards = (2, 3, 4, 2, 7, 9)
+    for _ in range(50):
+        rows = [
+            np.unique(np.stack([rng.integers(0, c, 12) for c in cards], axis=1), axis=0) for _ in range(2)
+        ]
+        weights = [rng.dirichlet(np.ones(len(r))) for r in rows]
+        pair = Pair(0.5, rows[0], weights[0], rows[1], weights[1])
+        P = tuple(np.flatnonzero(rng.random(6) < 0.6))
+        shares = [{}, {}]
+        for side, r, w in zip(shares, rows, weights, strict=True):
+            for x, p in zip(r[:, list(P)].tolist(), w, strict=True):
+                side[tuple(x)] = side.get(tuple(x), 0.0) + p
+        cells = set(shares[0]) | set(shares[1])
+        tv = sum(abs(shares[0].get(c, 0) - shares[1].get(c, 0)) for c in cells) / 2
+        assert pair.spread(P) == pytest.approx(tv)
 
 
 def test_the_pooled_rule_keeps_every_set_that_contains_the_parents():

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from scm_to_mdp.core import Dataset
 from scm_to_mdp.discovery.lp_rule import lp_rule
 from scm_to_mdp.discovery.pair_rule import TargetStructure, Transitions, block_summary, learn_structure
-from scm_to_mdp.discovery.pooled_rule import SetScores, default_set, pooled_rule
+from scm_to_mdp.discovery.pooled_rule import FamilyScores, SetScores, default_set, pooled_rule
 from scm_to_mdp.scm_learning.confidence_sequence import IntervalCache, Level, unspent_share
 
 
@@ -114,10 +114,11 @@ def fit(
         pair_level, cache = Level(list(T.cards), T.target_cards, delta), IntervalCache()
         everything = {k: [((), tuple(range(D)))] for k in range(K + 1)}
         structures = [TargetStructure(0, everything, (), {}) for _ in range(T.n_state)]
+    family = FamilyScores(T, min(D, K + 1)) if pooled else None
     merged, default, info = [], [], []
     for i, s in enumerate(structures):
         if pooled:
-            res = pooled_rule(T, i, K, spare / 2 / T.n_state)
+            res = pooled_rule(T, i, K, spare / 2 / T.n_state, family)
         else:  # no pooled rule: every set is kept by it (the scores still serve the default bound)
             every = {k: list(itertools.combinations(range(D), k)) for k in range(K + 1)}
             res = {"kept": every, "scores": SetScores(T, i), "lower_bound": 0}

@@ -66,15 +66,31 @@ class Pair:
     weights1: np.ndarray  # [u1] share of the cell's transitions
     rows2: np.ndarray
     weights2: np.ndarray
+    _columns: dict = field(default_factory=dict, repr=False, compare=False)
+
+    def _column(self, z: int) -> tuple[np.ndarray, int]:
+        """Input z of the rows of both cells, and the number of values to allow for it."""
+        if z not in self._columns:
+            column = np.concatenate([self.rows1[:, z], self.rows2[:, z]]).astype(np.int64)
+            self._columns[z] = column, int(column.max()) + 1
+        return self._columns[z]
 
     def spread(self, P) -> float:
         """TV_P: total variation between how the two cells spread over the cells of P."""
         if not P:
             return 0.0
-        both = np.concatenate([self.rows1[:, list(P)], self.rows2[:, list(P)]])
-        _, joint = np.unique(both, axis=0, return_inverse=True)
-        joint = np.ravel(joint)
-        size, u1 = int(joint.max()) + 1, len(self.rows1)
+        u1, joint, size = len(self.rows1), 0, 1
+        for z in P:  # the cell of P of every row, as one integer (no sorting)
+            column, card = self._column(z)
+            joint, size = joint * card + column, size * card
+        if size > 64 * len(joint) + 4096:
+            if size >= 2**62:  # the integers would overflow: compare the rows themselves
+                both = np.concatenate([self.rows1[:, list(P)], self.rows2[:, list(P)]])
+                _, joint = np.unique(both, axis=0, return_inverse=True)
+            else:
+                _, joint = np.unique(joint, return_inverse=True)
+            joint = np.ravel(joint)
+            size = int(joint.max()) + 1
         a = np.bincount(joint[:u1], weights=self.weights1, minlength=size)
         b = np.bincount(joint[u1:], weights=self.weights2, minlength=size)
         return float(np.abs(a - b).sum() / 2)
@@ -97,11 +113,19 @@ class TargetStructure:
     pool_full: bool = False  # True if the memory cap stopped new pairs (results valid, power lower)
 
 
-def cell_index(X: np.ndarray, cards, Q) -> tuple[np.ndarray, int]:
+def merge_rows(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(the distinct rows, how often each occurs, the distinct row of every row). Every count of this module
+    is a sum over rows, so it is the same on the distinct rows with their multiplicities."""
+    rows, back, times = np.unique(X, axis=0, return_inverse=True, return_counts=True)
+    return rows, times, np.ravel(back)
+
+
+def cell_index(X: np.ndarray, cards, Q, n_rows: int | None = None) -> tuple[np.ndarray, int]:
     """(cell of every row, number of cells) for the inputs Q; numbered compactly (only the cells that occur)
-    when the product of their sizes is too large for one integer or much larger than the number of rows."""
+    when the product of their sizes is too large for one integer or much larger than the number of rows
+    (n_rows: that number before merge_rows)."""
     size = math.prod(cards[z] for z in Q)
-    if size < 2**62 and size <= 4 * len(X) + 1024:
+    if size < 2**62 and size <= 4 * (len(X) if n_rows is None else n_rows) + 1024:
         cell = np.zeros(len(X), np.int64)
         for z in Q:
             cell = cell * cards[z] + X[:, z]
@@ -112,19 +136,21 @@ def cell_index(X: np.ndarray, cards, Q) -> tuple[np.ndarray, int]:
 
 
 class _Target:
-    """The data of one target and the cell intervals computed for it (memo bounded in bytes)."""
+    """The data of one target and the cell intervals computed for it (memo bounded in bytes): the distinct
+    input rows X, how often each occurs (times) and the transitions of each with every target value (hits)."""
 
-    def __init__(self, X, cards, hits, level: Level, cache: IntervalCache, memo_bytes: float):
-        self.X, self.cards, self.hits, self.level, self.cache = X, cards, hits, level, cache
+    def __init__(self, X, times, cards, hits, level: Level, cache: IntervalCache, memo_bytes: float):
+        self.X, self.times, self.cards, self.hits = X, times, cards, hits
+        self.level, self.cache, self.n_rows = level, cache, int(times.sum())
         self.memo, self.memo_bytes, self.used = {}, memo_bytes, 0
 
     def stats(self, Q) -> tuple:
         """(cell of every row, visits [cells], lo [values, cells], hi [values, cells]) for the set Q."""
         Q = tuple(sorted(Q))
-        cell, size = cell_index(self.X, self.cards, Q)
+        cell, size = cell_index(self.X, self.cards, Q, self.n_rows)
         if Q in self.memo:
             return (cell, *self.memo[Q])
-        visits = np.bincount(cell, minlength=size)
+        visits = np.bincount(cell, weights=self.times, minlength=size).astype(np.int64)
         successes = np.stack(
             [np.bincount(cell, weights=self.hits[:, v], minlength=size) for v in range(self.hits.shape[1])]
         )
@@ -141,9 +167,8 @@ class _Target:
 
     def make_pair(self, cell, c1: int, c2: int, separation: float) -> Pair:
         def side(c):
-            rows = self.X[cell == c]
-            configs, counts = np.unique(rows, axis=0, return_counts=True)
-            return configs, counts / counts.sum()
+            inside = cell == c
+            return self.X[inside], self.times[inside] / self.times[inside].sum()
 
         r1, w1 = side(c1)
         r2, w2 = side(c2)
@@ -187,7 +212,7 @@ class _Target:
         return self._pairs_compact(None, M, cell, visits, lo, hi, top)
 
     def _pairs_compact(self, x, others, cell, visits, lo, hi, top):
-        context, _ = cell_index(self.X, self.cards, tuple(sorted(others)))
+        context, _ = cell_index(self.X, self.cards, tuple(sorted(others)), self.n_rows)
         found = []
         # the cells of Q that occur, with their context; two cells in one context differ in x
         first = np.unique(cell, return_index=True)[1]
@@ -219,8 +244,8 @@ def _greedy_order(target: _Target, length: int) -> list[int]:
         for z in range(D):
             if z in chosen:
                 continue
-            cell, size = cell_index(target.X, target.cards, chosen + [z])
-            visits = np.bincount(cell, minlength=size)
+            cell, size = cell_index(target.X, target.cards, chosen + [z], target.n_rows)
+            visits = np.bincount(cell, weights=target.times, minlength=size)
             seen = visits > 0
             score = sum(
                 (np.bincount(cell, weights=target.hits[:, v], minlength=size)[seen] ** 2 / visits[seen]).sum()
@@ -307,11 +332,12 @@ def _chain(target: _Target, x: int, rest_id: np.ndarray, order: list[int]) -> Pa
     for j in range(len(order) + 1):
         Q = tuple(sorted(order[:j] + [x]))
         smallest = target.cache.smallest_separable(target.level.log_alpha(Q))
-        context, _ = cell_index(X, cards, tuple(sorted(order[:j])))
+        context, _ = cell_index(X, cards, tuple(sorted(order[:j])), target.n_rows)
         _, context = np.unique(context, return_inverse=True)
         context = np.ravel(context)
         cell = context * cards[x] + X[:, x]
-        visits = np.bincount(cell, minlength=(int(context.max()) + 1) * cards[x]).reshape(-1, cards[x])
+        visits = np.bincount(cell, weights=target.times, minlength=(int(context.max()) + 1) * cards[x])
+        visits = visits.astype(np.int64).reshape(-1, cards[x])
         second = np.sort(visits, axis=1)[:, -2] if cards[x] > 1 else np.zeros(len(visits), np.int64)
         usable = np.flatnonzero(second >= smallest)
         if len(usable) == 0:
@@ -346,14 +372,15 @@ def _chain(target: _Target, x: int, rest_id: np.ndarray, order: list[int]) -> Pa
                         )
                     )
         for s, c1, c2 in sorted(candidates, reverse=True)[:3]:
-            a, b = rest_id[cell == c1], rest_id[cell == c2]
+            in1, in2 = cell == c1, cell == c2
+            a, b, times1, times2 = rest_id[in1], rest_id[in2], target.times[in1], target.times[in2]
             _, joint = np.unique(np.concatenate([a, b]), return_inverse=True)
             joint = np.ravel(joint)
             size = int(joint.max()) + 1
             tv = (
                 np.abs(
-                    np.bincount(joint[: len(a)], minlength=size) / len(a)
-                    - np.bincount(joint[len(a) :], minlength=size) / len(b)
+                    np.bincount(joint[: len(a)], weights=times1, minlength=size) / times1.sum()
+                    - np.bincount(joint[len(a) :], weights=times2, minlength=size) / times2.sum()
                 ).sum()
                 / 2
             )
@@ -362,15 +389,15 @@ def _chain(target: _Target, x: int, rest_id: np.ndarray, order: list[int]) -> Pa
     return None
 
 
-def _association_order(X, cards, x: int) -> list[int]:
+def _association_order(X, times, cards, x: int) -> list[int]:
     """The other inputs, most associated with x first (mutual information in the data)."""
-    n, out = len(X), []
-    px = np.bincount(X[:, x], minlength=cards[x]) / n
+    n, out = int(times.sum()), []
+    px = np.bincount(X[:, x], weights=times, minlength=cards[x]) / n
     for z in range(len(cards)):
         if z == x:
             continue
         joint = (
-            np.bincount(X[:, x] * cards[z] + X[:, z], minlength=cards[x] * cards[z]).reshape(
+            np.bincount(X[:, x] * cards[z] + X[:, z], weights=times, minlength=cards[x] * cards[z]).reshape(
                 cards[x], cards[z]
             )
             / n
@@ -394,19 +421,26 @@ def learn_structure(
 ) -> tuple[list[TargetStructure], Level, IntervalCache]:
     """For every target: kept parent sets for k = 0..max_bound, the lower bound L, and the labels, all on the
     event (probability >= 1 - delta for all targets together, at any number of transitions)."""
-    X, cards, D = np.asarray(data.inputs, np.int64), list(data.cards), len(data.cards)
+    cards, D = list(data.cards), len(data.cards)
+    X, times, row = merge_rows(np.asarray(data.inputs, np.int64))
     if not 0 <= max_bound <= D - 1:  # at k = D no set avoids x, so "in every kept set" would prove nothing
         raise ValueError(f"max_bound must be in 0..{D - 1} (the number of inputs minus one)")
     level, cache = Level(cards, data.target_cards, delta), IntervalCache()
     rest_ids = {}
     for x in range(D):
-        rid, _ = cell_index(X, cards, tuple(z for z in range(D) if z != x))
+        rid, _ = cell_index(X, cards, tuple(z for z in range(D) if z != x), len(row))
         rest_ids[x] = np.ravel(np.unique(rid, return_inverse=True)[1])
-    orders = {x: _association_order(X, cards, x) for x in range(D)}
+    orders = {x: _association_order(X, times, cards, x) for x in range(D)}
     out = []
     for i, card in enumerate(data.target_cards):
-        hits = np.stack([(data.next_values[:, i] == v).astype(float) for v in target_values(card)], axis=1)
-        target = _Target(X, cards, hits, level, cache, memo_bytes)
+        hits = np.stack(
+            [
+                np.bincount(row[data.next_values[:, i] == v], minlength=len(X)).astype(float)
+                for v in target_values(card)
+            ],
+            axis=1,
+        )
+        target = _Target(X, times, cards, hits, level, cache, memo_bytes)
         pairs, no_assumption = _CappedPool(pair_bytes / len(data.target_cards)), []
         for x in range(D):  # (3) the chain: certificates with no bound, and strong pairs for every k
             p = _chain(target, x, rest_ids[x], orders[x])

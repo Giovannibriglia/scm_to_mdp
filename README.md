@@ -106,6 +106,8 @@ Run the commands from the root of the repository. Every script skips the runs al
 .venv/bin/python experiments/pay_as_you_assume/run_all.py          # the comparison: 3 domains, 5 sizes, 20 seeds
 .venv/bin/python experiments/pay_as_you_assume/value_vs_k.py all   # the certified value against k
 .venv/bin/python experiments/pay_as_you_assume/run_checks.py       # the stress test and the sample-size check
+.venv/bin/python experiments/pay_as_you_assume/two_comparisons.py all 5   # no set rejected; the test of Ost and Takahashi (5 seeds)
+PAYA_WORKERS=4 .venv/bin/python experiments/pay_as_you_assume/scaling.py all 3   # learning time up to 60 variables (3 seeds, hours; own limits)
 ```
 
 Runs go through `experiments/pay_as_you_assume/pool.py`: in parallel (`PAYA_WORKERS`, default 5), each stopped after `PAYA_TIMEOUT` seconds (default 900) or above `PAYA_MEMORY_GB` (default 8). A stopped run is recorded with its reason.
@@ -115,6 +117,8 @@ Then the figures and the notebooks:
 ```bash
 .venv/bin/python experiments/pay_as_you_assume/value_vs_k.py plot
 .venv/bin/python experiments/pay_as_you_assume/generic_figure.py
+.venv/bin/python experiments/pay_as_you_assume/two_comparisons_tables.py 5
+.venv/bin/python experiments/pay_as_you_assume/scaling_plot.py
 .venv/bin/python experiments/pay_as_you_assume/build_notebooks.py
 ```
 
